@@ -317,3 +317,46 @@ function registerIpc(): void {
   ipcMain.handle(IPC.appVersion, () => app.getVersion())
 }
 
+const gotLock = app.requestSingleInstanceLock()
+
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+    }
+  })
+
+  void app.whenReady().then(() => {
+    app.setAppUserModelId('ai.podium.desktop')
+    setupDisplayMedia()
+    registerIpc()
+    setSttEmitter((ev) => sendToMain(IPC.sttEvent, ev))
+    createMainWindow()
+    registerHotkeys()
+
+    app.on('activate', () => {
+      if (mainWindow) {
+        mainWindow.show()
+        return
+      }
+      lastSnapshot = null
+      hideOverlay()
+      createMainWindow()
+    })
+  })
+
+  app.on('before-quit', () => {
+    quitting = true
+    void stopAllStt()
+    abortAllLlm()
+    globalShortcut.unregisterAll()
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+}
