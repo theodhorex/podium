@@ -396,3 +396,131 @@ function tailError(text: string, max = 700): string {
   return trimmed.length > max ? trimmed.slice(-max) : trimmed
 }
 
+/* ------------------------------------------------------------------ */
+/* API backends                                                        */
+/* ------------------------------------------------------------------ */
+
+async function consumeSse(
+  res: Response,
+  signal: AbortSignal,
+  onData: (data: string) => void
+): Promise<void> {
+  if (!res.body) throw new Error('Penyedia AI mengembalikan badan respons kosong.')
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  const handleLine = (raw: string): void => {
+    const line = raw.replace(/\r$/, '')
+    if (!line.startsWith('data:')) return
+    const data = line.slice(5).trim()
+    if (data) onData(data)
+  }
+
+  try {
+    while (true) {
+      if (signal.aborted) break
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let idx = buffer.indexOf('\n')
+      while (idx >= 0) {
+        handleLine(buffer.slice(0, idx))
+        buffer = buffer.slice(idx + 1)
+        idx = buffer.indexOf('\n')
+      }
+    }
+    buffer += decoder.decode()
+    if (buffer.trim()) {
+      for (const line of buffer.split('\n')) handleLine(line)
+    }
+  } finally {
+    try {
+      await reader.cancel()
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+async function geminiStream(
+  req: LlmStreamRequest,
+  settings: Settings,
+  signal: AbortSignal,
+  onDelta: DeltaFn
+): Promise<void> {
+  const key = settings.geminiApiKey.trim()
+  const model =
+    (req.imageDataUrl ? settings.geminiVisionModel : settings.geminiModel).trim() ||
+    DEFAULT_SETTINGS.geminiModel
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model
+  )}:streamGenerateContent?alt=sse`
+
+  const parts: Array<Record<string, unknown>> = []
+  if (req.imageDataUrl) {
+    const match = /^data:([^;]+);base64,(.*)$/s.exec(req.imageDataUrl)
+    if (!match) throw new Error('Data gambar yang dilampirkan ke permintaan tidak valid.')
+    parts.push({ inlineData: { mimeType: match[1], data: match[2] } })
+  }
+  parts.push({ text: req.user })
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: req.temperature ?? 0.6
+  }
+  if (req.maxOutputTokens) generationConfig.maxOutputTokens = req.maxOutputTokens
+  if (req.json) generationConfig.responseMimeType = 'application/json'
+
+  const res = await fetch(url, {
+    method: 'POST',
+    signal,
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': key
+    },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: req.system }] },
+      contents: [{ role: 'user', parts }],
+      generationConfig
+    })
+  })
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`Kesalahan Gemini (${res.status}): ${extractApiError(body)}`)
+  }
+
+  let produced = 0
+  let blockReason = ''
+  await consumeSse(res, signal, (data) => {
+    if (data === '[DONE]') return
+    let json: any
+    try {
+      json = JSON.parse(data)
+    } catch {
+      return
+    }
+    if (json.error) throw new Error(json.error.message || 'Kesalahan Gemini')
+    if (json.promptFeedback?.blockReason) blockReason = String(json.promptFeedback.blockReason)
+    const candidate = json.candidates?.[0]
+    if (candidate?.finishReason && candidate.finishReason !== 'STOP' && candidate.finishReason !== 'MAX_TOKENS') {
+      blockReason = blockReason || String(candidate.finishReason)
+    }
+    const outParts = candidate?.content?.parts
+    if (Array.isArray(outParts)) {
+      for (const part of outParts) {
+        if (typeof part?.text === 'string' && part.text) {
+          produced += part.text.length
+          onDelta(part.text)
+        }
+      }
+    }
+  })
+
+  if (produced === 0 && blockReason && !signal.aborted) {
+    throw new Error(
+      `Gemini tidak mengembalikan teks (alasan: ${blockReason}). Periksa nama model lalu coba lagi.`
+    )
+  }
+}
+
