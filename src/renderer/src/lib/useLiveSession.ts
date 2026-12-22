@@ -476,3 +476,766 @@ export interface LiveSessionApi {
   clearError: () => void
 }
 
+export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
+  const [state, rawDispatch] = useReducer(reducer, undefined, makeInitialState)
+  const stateRef = useRef<EngineState>(state)
+  const settingsRef = useRef(opts.settings)
+  const profileRef = useRef(opts.profile)
+  const llmReadyRef = useRef(opts.llmReady)
+  const onSavedRef = useRef(opts.onSaved)
+  settingsRef.current = opts.settings
+  profileRef.current = opts.profile
+  llmReadyRef.current = opts.llmReady
+  onSavedRef.current = opts.onSaved
+
+  const dispatch = useCallback((action: EngineAction) => {
+    stateRef.current = reducer(stateRef.current, action)
+    rawDispatch(action)
+  }, [])
+
+  const answerRequestsRef = useRef<{ answerId: string; glanceId: string } | null>(null)
+  const demoTimersRef = useRef<Map<string, DemoTimer>>(new Map())
+  const captureStopsRef = useRef<{ interviewer: CaptureHandle | null; candidate: CaptureHandle | null }>({
+    interviewer: null,
+    candidate: null
+  })
+  const captureTokenRef = useRef(0)
+  const pendingQuestionRef = useRef('')
+  const pendingTimerRef = useRef<number | null>(null)
+  const lastAutoAnsweredRef = useRef('')
+  const lastInterviewerTextRef = useRef('')
+  const capturingShotRef = useRef(false)
+  const toastErrorRef = useRef<(message: string | null) => void>(() => undefined)
+
+  // ---- demo simulated streaming -------------------------------------------
+  const handleLlmEvent = (ev: LlmStreamEvent): void => {
+    const pending = answerRequestsRef.current
+    if (!pending) return
+    if (ev.requestId === pending.answerId) {
+      if (ev.type === 'delta' && ev.text) dispatch({ type: 'ANSWER_DELTA', text: ev.text })
+      else if (ev.type === 'done') dispatch({ type: 'ANSWER_DONE' })
+      else if (ev.type === 'error') dispatch({ type: 'ANSWER_ERROR', message: ev.message || 'Permintaan AI gagal.' })
+    } else if (ev.requestId === pending.glanceId) {
+      if (ev.type === 'delta' && ev.text) dispatch({ type: 'GLANCE_DELTA', text: ev.text })
+      else if (ev.type === 'done') dispatch({ type: 'GLANCE_DONE' })
+      else if (ev.type === 'error') dispatch({ type: 'GLANCE_ERROR' })
+    }
+  }
+  const handleLlmEventRef = useRef(handleLlmEvent)
+  handleLlmEventRef.current = handleLlmEvent
+
+  const abortOne = (requestId: string): void => {
+    const timer = demoTimersRef.current.get(requestId)
+    if (timer) {
+      if (timer.kind === 'interval') window.clearInterval(timer.id)
+      else window.clearTimeout(timer.id)
+      demoTimersRef.current.delete(requestId)
+      return
+    }
+    try {
+      window.podium.llm.abort(requestId)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const cancelPending = (): void => {
+    const pending = answerRequestsRef.current
+    answerRequestsRef.current = null
+    if (pending) {
+      abortOne(pending.answerId)
+      abortOne(pending.glanceId)
+    }
+    for (const [id, timer] of demoTimersRef.current) {
+      if (timer.kind === 'interval') window.clearInterval(timer.id)
+      else window.clearTimeout(timer.id)
+      demoTimersRef.current.delete(id)
+    }
+  }
+
+  const startDemoStream = (requestId: string, fullText: string): void => {
+    const tokens = fullText.match(/\S+\s*/g) ?? [fullText]
+    const perTick = Math.max(1, Math.ceil(tokens.length / 110))
+    let index = 0
+    const id = window.setInterval(() => {
+      if (!stateRef.current.active) {
+        window.clearInterval(id)
+        demoTimersRef.current.delete(requestId)
+        return
+      }
+      if (index >= tokens.length) {
+        window.clearInterval(id)
+        demoTimersRef.current.delete(requestId)
+        handleLlmEventRef.current({ requestId, type: 'done' })
+        return
+      }
+      const chunk = tokens.slice(index, index + perTick).join('')
+      index += perTick
+      handleLlmEventRef.current({ requestId, type: 'delta', text: chunk })
+    }, 24)
+    demoTimersRef.current.set(requestId, { kind: 'interval', id })
+  }
+  const startDemoStreamRef = useRef(startDemoStream)
+  startDemoStreamRef.current = startDemoStream
+
+  const pushStreamError = (requestId: string, message: string): void => {
+    handleLlmEventRef.current({ requestId, type: 'error', message })
+  }
+
+  // ---- asking the copilot -------------------------------------------------
+  interface RequestAnswerOptions {
+    source: AnswerRecord['source']
+    coding?: boolean
+    imageDataUrl?: string
+    lineText?: string
+    demoIndex?: number
+  }
+
+  const requestAnswer = (rawQuestion: string, options: RequestAnswerOptions): void => {
+    const st = stateRef.current
+    if (!st.active) return
+    const coding = Boolean(options.coding)
+    const question =
+      (rawQuestion || '').trim() || (coding ? 'Selesaikan tugas koding yang tampil di layar.' : '')
+    if (!question) {
+      toastErrorRef.current('Belum ada pertanyaan — tunggu pewawancara atau ketik di bawah.')
+      return
+    }
+    cancelPending()
+    const settings = settingsRef.current
+    const profile = profileRef.current
+    const id = uid()
+    const line: TranscriptEntry | undefined = options.lineText
+      ? {
+          id: uid(),
+          speaker: options.source === 'screen' ? 'system' : 'interviewer',
+          text: options.lineText,
+          ts: Date.now(),
+          final: true
+        }
+      : undefined
+    dispatch({
+      type: 'ASK',
+      id,
+      question,
+      coding,
+      source: options.source,
+      line,
+      demoIndex: options.demoIndex
+    })
+
+    const history = stateRef.current.lines
+      .filter((l) => l.final)
+      .map((l) => ({ ...l, final: true }))
+    const answerId = `ans-${id}`
+    const glanceId = `gl-${id}`
+    answerRequestsRef.current = { answerId, glanceId }
+
+    if (st.demo) {
+      const lang = detectQuestionLang(question, settings)
+      const full = coding ? demoCoding(question, lang) : demoAnswer(question, profile, settings)
+      const glance = demoGlance(question, profile, settings)
+      startDemoStreamRef.current(answerId, full)
+      startDemoStreamRef.current(glanceId, glance)
+      return
+    }
+
+    const input = { profile, settings, history, question }
+    if (coding) {
+      const prompt = buildCodingPrompt({ ...input, hasImage: Boolean(options.imageDataUrl) })
+      void window.podium.llm
+        .stream({
+          requestId: answerId,
+          task: 'coding',
+          system: prompt.system,
+          user: prompt.user,
+          imageDataUrl: options.imageDataUrl,
+          temperature: 0.3,
+          maxOutputTokens: 1600
+        })
+        .then((res) => {
+          if (!res.ok) pushStreamError(answerId, res.error || 'Tidak dapat memulai permintaan AI.')
+        })
+        .catch((err) => pushStreamError(answerId, errorText(err)))
+    } else {
+      const prompt = buildAnswerPrompt(input)
+      void window.podium.llm
+        .stream({
+          requestId: answerId,
+          task: 'answer',
+          system: prompt.system,
+          user: prompt.user,
+          temperature: 0.65,
+          maxOutputTokens: 800
+        })
+        .then((res) => {
+          if (!res.ok) pushStreamError(answerId, res.error || 'Tidak dapat memulai permintaan AI.')
+        })
+        .catch((err) => pushStreamError(answerId, errorText(err)))
+    }
+    const glancePrompt = buildGlancePrompt(input)
+    void window.podium.llm
+      .stream({
+        requestId: glanceId,
+        task: 'glance',
+        system: glancePrompt.system,
+        user: glancePrompt.user,
+        temperature: 0.4,
+        maxOutputTokens: 260
+      })
+      .then((res) => {
+        if (!res.ok) pushStreamError(glanceId, res.error || 'Tidak dapat memulai permintaan AI.')
+      })
+      .catch((err) => pushStreamError(glanceId, errorText(err)))
+  }
+  const requestAnswerRef = useRef(requestAnswer)
+  requestAnswerRef.current = requestAnswer
+
+  // ---- audio capture + STT (live mode) ------------------------------------
+  const runCapture = async (): Promise<void> => {
+    const token = ++captureTokenRef.current
+    const settings = settingsRef.current
+    const isStale = (): boolean => token !== captureTokenRef.current || !stateRef.current.active
+
+    if (!settings.deepgramApiKey.trim()) {
+      dispatch({
+        type: 'ERROR',
+        message:
+          'Tambahkan kunci API Deepgram di Pengaturan → Speech-to-text untuk menangkap audio. Anda tetap bisa mengetik pertanyaan di bawah.'
+      })
+      return
+    }
+
+    // Interviewer channel: system loopback or a chosen input device.
+    let stream: MediaStream | null = null
+    try {
+      const st = stateRef.current
+      if (st.inputKind === 'system') stream = await openSystemAudioStream()
+      else if (st.deviceId) stream = await openDeviceStream(st.deviceId)
+      else stream = await openMicStream()
+      if (isStale() || !stream) {
+        stream?.getTracks().forEach((t) => t.stop())
+        return
+      }
+      const started = await window.podium.stt.start({
+        source: 'interviewer',
+        sampleRate: 16000,
+        language: settings.sttLanguage,
+        model: settings.sttModel
+      })
+      if (!started.ok) throw new Error(started.error || 'Tidak dapat memulai transkripsi.')
+      if (isStale()) {
+        stream.getTracks().forEach((t) => t.stop())
+        void window.podium.stt.stop('interviewer')
+        return
+      }
+      const handle = await startStreamCapture(stream, {
+        onChunk: (pcm) => window.podium.stt.audio('interviewer', pcm)
+      })
+      if (isStale()) {
+        handle.stop()
+        void window.podium.stt.stop('interviewer')
+        return
+      }
+      captureStopsRef.current.interviewer = handle
+      dispatch({ type: 'CAPTURE_STATE', source: 'interviewer', capturing: true })
+    } catch (err) {
+      stream?.getTracks().forEach((t) => t.stop())
+      if (isStale()) return
+      dispatch({ type: 'CAPTURE_STATE', source: 'interviewer', capturing: false })
+      dispatch({ type: 'ERROR', message: `Audio pewawancara: ${errorText(err)}` })
+    }
+
+    if (isStale() || !stateRef.current.micEnabled) return
+
+    // Candidate channel: microphone (optional context so the AI knows what was already said).
+    let mic: MediaStream | null = null
+    try {
+      mic = await openMicStream()
+      if (isStale()) {
+        mic.getTracks().forEach((t) => t.stop())
+        return
+      }
+      const started = await window.podium.stt.start({
+        source: 'candidate',
+        sampleRate: 16000,
+        language: settings.sttLanguage,
+        model: settings.sttModel
+      })
+      if (!started.ok) throw new Error(started.error || 'Tidak dapat memulai transkripsi.')
+      if (isStale()) {
+        mic.getTracks().forEach((t) => t.stop())
+        void window.podium.stt.stop('candidate')
+        return
+      }
+      const handle = await startStreamCapture(mic, {
+        onChunk: (pcm) => window.podium.stt.audio('candidate', pcm)
+      })
+      if (isStale()) {
+        handle.stop()
+        void window.podium.stt.stop('candidate')
+        return
+      }
+      captureStopsRef.current.candidate = handle
+      dispatch({ type: 'CAPTURE_STATE', source: 'candidate', capturing: true })
+    } catch (err) {
+      mic?.getTracks().forEach((t) => t.stop())
+      if (isStale()) return
+      dispatch({ type: 'CAPTURE_STATE', source: 'candidate', capturing: false })
+      dispatch({
+        type: 'ERROR',
+        message: `Mikrofon tidak tersedia (${errorText(err)}). Audio pewawancara tetap aktif — Anda bisa mematikan mikrofon di panel audio.`
+      })
+    }
+  }
+  const runCaptureRef = useRef(runCapture)
+  runCaptureRef.current = runCapture
+
+  const stopCaptures = async (): Promise<void> => {
+    captureTokenRef.current += 1
+    const handles = captureStopsRef.current
+    captureStopsRef.current = { interviewer: null, candidate: null }
+    try {
+      handles.interviewer?.stop()
+    } catch {
+      /* ignore */
+    }
+    try {
+      handles.candidate?.stop()
+    } catch {
+      /* ignore */
+    }
+    try {
+      await window.podium.stt.stopAll()
+    } catch {
+      /* ignore */
+    }
+  }
+  const stopCapturesRef = useRef(stopCaptures)
+  stopCapturesRef.current = stopCaptures
+
+  const clearPendingQuestion = (): void => {
+    if (pendingTimerRef.current) {
+      window.clearTimeout(pendingTimerRef.current)
+      pendingTimerRef.current = null
+    }
+    pendingQuestionRef.current = ''
+  }
+
+  const restartCapture = async (): Promise<void> => {
+    const st = stateRef.current
+    if (!st.active || st.demo) return
+    clearPendingQuestion()
+    await stopCapturesRef.current()
+    if (!stateRef.current.active) return
+    await runCaptureRef.current()
+  }
+
+  // ---- session lifecycle --------------------------------------------------
+  const beginSession = (demo: boolean): void => {
+    cancelPending()
+    clearPendingQuestion()
+    lastAutoAnsweredRef.current = ''
+    lastInterviewerTextRef.current = ''
+    dispatch({ type: 'START', demo, sessionId: uid(), startedAt: Date.now() })
+    if (!demo) void runCaptureRef.current()
+  }
+
+  const askDemo = (index: number): void => {
+    const item = DEMO_SCRIPT[index]
+    if (!item) return
+    if (!stateRef.current.active || !stateRef.current.demo) return
+    requestAnswerRef.current(item.question, {
+      source: 'auto',
+      coding: Boolean(item.coding),
+      lineText: item.question,
+      demoIndex: index
+    })
+  }
+  const askDemoRef = useRef(askDemo)
+  askDemoRef.current = askDemo
+
+  const beginWithMode = (autoPlayDemo: boolean): void => {
+    if (stateRef.current.active) return
+    const s = settingsRef.current
+    const demo = s.demoMode || !llmReadyRef.current
+    beginSession(demo)
+    if (demo && autoPlayDemo) {
+      dispatch({ type: 'DEMO_PLAYING', playing: true })
+      window.setTimeout(() => {
+        const st = stateRef.current
+        if (st.active && st.demo && st.demoPlaying && st.answer.status === 'idle' && !st.question) {
+          askDemoRef.current(0)
+        }
+      }, 320)
+    }
+  }
+  const beginWithModeRef = useRef(beginWithMode)
+  beginWithModeRef.current = beginWithMode
+
+  const start = (): void => beginWithModeRef.current(true)
+
+  const persist = async (final: boolean): Promise<void> => {
+    const st = stateRef.current
+    if (!st.sessionId || !st.startedAt) return
+    const hasTranscript = st.lines.some((l) => l.final)
+    if (st.qa.length === 0 && !hasTranscript) return
+    const record = buildSessionRecord(st, settingsRef.current, Date.now())
+    try {
+      await window.podium.sessions.save(record)
+      if (final) {
+        dispatch({ type: 'SAVED', savedAt: Date.now() })
+        onSavedRef.current?.()
+      }
+    } catch (err) {
+      if (final) dispatch({ type: 'ERROR', message: `Gagal menyimpan sesi: ${errorText(err)}` })
+    }
+  }
+  const persistRef = useRef(persist)
+  persistRef.current = persist
+
+  const stopSession = (): void => {
+    const st = stateRef.current
+    if (!st.active) return
+    cancelPending()
+    clearPendingQuestion()
+    if (st.startedAt) {
+      dispatch({ type: 'TICK', elapsedSec: Math.max(0, Math.floor((Date.now() - st.startedAt) / 1000)) })
+    }
+    dispatch({ type: 'STOP' })
+    void stopCapturesRef.current()
+    void persistRef.current(true)
+  }
+  const stopSessionRef = useRef(stopSession)
+  stopSessionRef.current = stopSession
+  const stop = (): void => stopSessionRef.current()
+
+  const playDemo = (): void => {
+    const st = stateRef.current
+    if (!st.active) {
+      start()
+      return
+    }
+    if (!st.demo) return
+    if (st.demoIndex < 0) {
+      dispatch({ type: 'DEMO_PLAYING', playing: true })
+      askDemoRef.current(0)
+      return
+    }
+    dispatch({ type: 'DEMO_PLAYING', playing: true })
+    if (st.answer.status === 'idle' || st.answer.status === 'error') {
+      askDemoRef.current(st.demoIndex)
+    }
+  }
+  const playDemoRef = useRef(playDemo)
+  playDemoRef.current = playDemo
+
+  const stopDemo = (): void => {
+    if (!stateRef.current.demoPlaying) return
+    dispatch({ type: 'DEMO_PLAYING', playing: false })
+  }
+
+  const nextDemoQuestion = (): void => {
+    const st = stateRef.current
+    if (!st.active) {
+      // Starting from the overlay's "Next demo" behaves like starting the demo.
+      const s = settingsRef.current
+      if (s.demoMode || !llmReadyRef.current) {
+        beginSession(true)
+        dispatch({ type: 'DEMO_PLAYING', playing: true })
+        askDemoRef.current(0)
+      } else {
+        start()
+      }
+      return
+    }
+    if (!st.demo) return
+    const next = st.demoIndex < 0 || st.demoIndex + 1 >= DEMO_SCRIPT.length ? 0 : st.demoIndex + 1
+    askDemoRef.current(next)
+  }
+  const nextDemoQuestionRef = useRef(nextDemoQuestion)
+  nextDemoQuestionRef.current = nextDemoQuestion
+
+  const answerNow = (): void => {
+    const st = stateRef.current
+    if (!st.active) {
+      toastErrorRef.current('Mulai sesi terlebih dahulu, lalu minta jawaban.')
+      return
+    }
+    const q = (st.question || lastInterviewerTextRef.current || '').trim()
+    if (!q) {
+      toastErrorRef.current('Belum ada pertanyaan yang terdeteksi — tunggu pewawancara atau ketik di bawah.')
+      return
+    }
+    if (st.demo && st.demoPlaying) dispatch({ type: 'DEMO_PLAYING', playing: false })
+    const coding = st.question.trim() === q ? st.questionCoding : looksLikeCoding(q)
+    requestAnswerRef.current(q, { source: 'manual', coding })
+  }
+  const answerNowRef = useRef(answerNow)
+  answerNowRef.current = answerNow
+
+  const submitTyped = (raw: string): void => {
+    const text = raw.trim()
+    if (!text) return
+    if (!stateRef.current.active) beginWithModeRef.current(false)
+    const st = stateRef.current
+    if (!st.active) return
+    if (st.demo && st.demoPlaying) dispatch({ type: 'DEMO_PLAYING', playing: false })
+    lastAutoAnsweredRef.current = ''
+    requestAnswerRef.current(text, {
+      source: 'typed',
+      coding: looksLikeCoding(text),
+      lineText: text,
+      demoIndex: st.demo ? -1 : undefined
+    })
+  }
+  const submitTypedRef = useRef(submitTyped)
+  submitTypedRef.current = submitTyped
+
+  const captureScreen = async (): Promise<void> => {
+    if (capturingShotRef.current) return
+    capturingShotRef.current = true
+    try {
+      if (!stateRef.current.active) beginWithModeRef.current(false)
+      const res = await window.podium.capture.screenshot()
+      if (!res.ok) {
+        toastErrorRef.current(res.error)
+        return
+      }
+      const st = stateRef.current
+      if (!st.active) return
+      if (st.demo) dispatch({ type: 'DEMO_PLAYING', playing: false, resetIndex: true })
+      // A screenshot is a coding task on its own: only keep the current question
+      // when it was already a coding question, otherwise replace it so the stage
+      // never shows a stale behavioural question next to a code solution.
+      const existing = st.question.trim()
+      const reuseQuestion = Boolean(existing) && st.questionCoding
+      const q = reuseQuestion ? existing : 'Selesaikan tugas koding yang tampil di layar.'
+      const lineText = reuseQuestion
+        ? `Tangkapan layar · ${existing}`
+        : 'Tangkapan layar dibagikan — selesaikan tugas di layar.'
+      requestAnswerRef.current(q, {
+        source: 'screen',
+        coding: true,
+        imageDataUrl: res.dataUrl,
+        lineText,
+        demoIndex: st.demo ? -1 : undefined
+      })
+    } catch (err) {
+      toastErrorRef.current(`Tangkap layar gagal: ${errorText(err)}`)
+    } finally {
+      capturingShotRef.current = false
+    }
+  }
+  const captureScreenRef = useRef(captureScreen)
+  captureScreenRef.current = captureScreen
+
+  const setMode = (mode: AnswerMode): void => dispatch({ type: 'SET_MODE', mode })
+  const selectAnswer = (id: string): void => dispatch({ type: 'SELECT_ANSWER', id })
+  const clearError = (): void => dispatch({ type: 'ERROR', message: null })
+
+  const refreshDevices = async (warmUp = false): Promise<void> => {
+    const devices = await listAudioInputs(warmUp)
+    dispatch({
+      type: 'DEVICES',
+      devices: devices.map((d, i) => ({
+        deviceId: d.deviceId,
+        label: d.label || `Input audio ${i + 1}`
+      }))
+    })
+  }
+
+  const setInputKind = (kind: 'system' | 'device'): void => {
+    dispatch({ type: 'SET_INPUT', kind })
+    if (stateRef.current.active && !stateRef.current.demo) void restartCapture()
+  }
+
+  const setDeviceId = (deviceId: string): void => {
+    dispatch({ type: 'SET_INPUT', kind: 'device', deviceId })
+    if (stateRef.current.active && !stateRef.current.demo) void restartCapture()
+  }
+
+  const setMicEnabled = (enabled: boolean): void => {
+    dispatch({ type: 'SET_MIC', enabled })
+    if (stateRef.current.active && !stateRef.current.demo) void restartCapture()
+  }
+
+  // ---- STT events ---------------------------------------------------------
+  const handleSttEvent = (ev: SttEvent): void => {
+    if (ev.kind === 'status') {
+      dispatch({ type: 'STT_STATUS', source: ev.source, state: ev.state, message: ev.message })
+      if (ev.state === 'error' && ev.source === 'interviewer' && ev.message) {
+        dispatch({ type: 'ERROR', message: ev.message })
+      }
+      return
+    }
+    if (ev.kind !== 'transcript') return
+    const text = ev.text.trim()
+    if (!text) return
+    dispatch({ type: 'STT_TRANSCRIPT', source: ev.source, text, final: ev.isFinal })
+    if (ev.source !== 'interviewer' || !ev.isFinal) return
+    const st = stateRef.current
+    if (!st.active || st.demo) return
+    lastInterviewerTextRef.current = text
+    const prev = pendingQuestionRef.current
+    const combined = (prev ? `${prev} ${text}` : text).trim().slice(-700)
+    pendingQuestionRef.current = combined
+    if (pendingTimerRef.current) window.clearTimeout(pendingTimerRef.current)
+    pendingTimerRef.current = window.setTimeout(() => {
+      pendingTimerRef.current = null
+      const now = stateRef.current
+      if (!now.active || now.demo) return
+      if (!settingsRef.current.autoAnswer) return
+      const q = pendingQuestionRef.current.trim()
+      if (!q || !looksLikeQuestion(q)) return
+      if (lastAutoAnsweredRef.current === q) return
+      lastAutoAnsweredRef.current = q
+      pendingQuestionRef.current = ''
+      requestAnswerRef.current(q, { source: 'auto', coding: looksLikeCoding(q) })
+    }, 450)
+  }
+  const handleSttEventRef = useRef(handleSttEvent)
+  handleSttEventRef.current = handleSttEvent
+
+  const handleOverlayAction = (action: LiveAction): void => {
+    switch (action.type) {
+      case 'start-session':
+        start()
+        break
+      case 'play-demo':
+        playDemoRef.current()
+        break
+      case 'pause-demo':
+        stopDemo()
+        break
+      case 'answer-now':
+        answerNowRef.current()
+        break
+      case 'set-mode':
+        dispatch({ type: 'SET_MODE', mode: action.mode })
+        break
+      case 'capture-screen':
+        void captureScreenRef.current()
+        break
+      case 'stop-session':
+        stopSessionRef.current()
+        break
+      case 'next-demo':
+        nextDemoQuestionRef.current()
+        break
+      default:
+        break
+    }
+  }
+  const handleOverlayActionRef = useRef(handleOverlayAction)
+  handleOverlayActionRef.current = handleOverlayAction
+
+  // ---- snapshot publishing ------------------------------------------------
+  const snapshot = useMemo(() => buildSnapshot(state), [state])
+  const snapshotRef = useRef<LiveSnapshot>(EMPTY_SNAPSHOT)
+
+  useEffect(() => {
+    snapshotRef.current = snapshot
+    try {
+      window.podium.live.publish(snapshot)
+    } catch {
+      /* preload not ready (e.g. plain browser preview) */
+    }
+  }, [snapshot])
+
+  // ---- subscriptions ------------------------------------------------------
+  const cancelPendingRef = useRef(cancelPending)
+  cancelPendingRef.current = cancelPending
+  const clearPendingRef = useRef(clearPendingQuestion)
+  clearPendingRef.current = clearPendingQuestion
+
+  useEffect(() => {
+    const offLlm = window.podium.llm.onEvent((ev) => handleLlmEventRef.current(ev))
+    const offStt = window.podium.stt.onEvent((ev) => handleSttEventRef.current(ev))
+    const offAction = window.podium.live.onAction((action) => handleOverlayActionRef.current(action))
+    const offHotkeys = window.podium.hotkeys.on((action) => {
+      if (action === 'answer-now') answerNowRef.current()
+      else if (action === 'screenshot') void captureScreenRef.current()
+    })
+    return () => {
+      offLlm()
+      offStt()
+      offAction()
+      offHotkeys()
+      cancelPendingRef.current()
+      clearPendingRef.current()
+      void stopCapturesRef.current()
+    }
+  }, [])
+
+  // ---- elapsed timer ------------------------------------------------------
+  useEffect(() => {
+    if (!state.active || !state.startedAt) return
+    const startedAt = state.startedAt
+    const tick = (): void => {
+      dispatch({ type: 'TICK', elapsedSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) })
+    }
+    tick()
+    const id = window.setInterval(tick, 1000)
+    return () => window.clearInterval(id)
+  }, [state.active, state.startedAt])
+
+  // ---- auto-save (debounced) ---------------------------------------------
+  useEffect(() => {
+    if (!state.active) return
+    const id = window.setTimeout(() => {
+      void persistRef.current(false)
+    }, 1400)
+    return () => window.clearTimeout(id)
+  }, [state.active, state.lines, state.qa, state.answer.text, state.startedAt])
+
+  // ---- demo auto-advance --------------------------------------------------
+  useEffect(() => {
+    if (!state.active || !state.demo || !state.demoPlaying) return
+    if (state.answer.status !== 'done') return
+    const id = window.setTimeout(() => {
+      const st = stateRef.current
+      if (!st.active || !st.demo || !st.demoPlaying) return
+      const next = st.demoIndex + 1
+      if (next >= DEMO_SCRIPT.length) {
+        dispatch({ type: 'DEMO_PLAYING', playing: false, resetIndex: true })
+      } else {
+        askDemoRef.current(next)
+      }
+    }, 1800)
+    return () => window.clearTimeout(id)
+  }, [state.active, state.demo, state.demoPlaying, state.answer.status, state.demoIndex])
+
+  // ---- audio devices (initial, without permission prompt) -----------------
+  useEffect(() => {
+    void refreshDevicesRef.current(false)
+  }, [])
+  const refreshDevicesRef = useRef(refreshDevices)
+  refreshDevicesRef.current = refreshDevices
+
+  // Expose a setter so App can surface transient errors (e.g. missing key) in its toast.
+  const showError = useCallback((message: string | null) => {
+    dispatch({ type: 'ERROR', message })
+  }, [])
+  toastErrorRef.current = showError
+
+  return {
+    state,
+    snapshot,
+    start,
+    stop,
+    answerNow,
+    setMode,
+    submitTyped,
+    captureScreen,
+    playDemo,
+    stopDemo,
+    nextDemoQuestion,
+    refreshDevices,
+    setInputKind,
+    setDeviceId,
+    setMicEnabled,
+    selectAnswer,
+    clearError
+  }
+}
