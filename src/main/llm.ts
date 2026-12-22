@@ -941,3 +941,64 @@ async function opencodeStream(
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Dispatch & IPC                                                      */
+/* ------------------------------------------------------------------ */
+
+async function runStream(req: LlmStreamRequest, emit: Emit, signal: AbortSignal): Promise<void> {
+  const settings = getSettings()
+  const providerStatus = getProviderStatus(settings)[settings.provider]
+  if (!providerStatus.ready) throw new Error(providerStatus.detail)
+  const onDelta: DeltaFn = (text) => emit({ requestId: req.requestId, type: 'delta', text })
+
+  if (settings.provider === 'gemini') {
+    if (settings.geminiApiKey.trim()) await geminiStream(req, settings, signal, onDelta)
+    else await agyStream(req, settings, signal, onDelta)
+    return
+  }
+  if (settings.provider === 'openai') {
+    if (settings.openaiApiKey.trim()) await openaiStream(req, settings, signal, onDelta)
+    else await codexStream(req, settings, signal, onDelta)
+    return
+  }
+  await opencodeStream(req, settings, signal, onDelta)
+}
+
+export function registerLlmIpc(): void {
+  ipcMain.handle(IPC.llmStatus, (_event, override?: Partial<Settings>) => getProviderStatus(override))
+
+  ipcMain.handle(IPC.llmStream, (event, req: LlmStreamRequest) => {
+    const sender = event.sender
+    const emit: Emit = (ev) => {
+      if (!sender.isDestroyed()) sender.send(IPC.llmEvent, ev)
+    }
+    const controller = new AbortController()
+    controllers.set(req.requestId, controller)
+
+    void runStream(req, emit, controller.signal)
+      .then(() => {
+        emit({ requestId: req.requestId, type: 'done' })
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) {
+          emit({ requestId: req.requestId, type: 'done' })
+          return
+        }
+        emit({ requestId: req.requestId, type: 'error', message: errorMessage(err) })
+      })
+      .finally(() => {
+        controllers.delete(req.requestId)
+      })
+
+    return { ok: true }
+  })
+
+  ipcMain.on(IPC.llmAbort, (_event, requestId: string) => {
+    controllers.get(requestId)?.abort()
+  })
+}
+
+export function abortAllLlm(): void {
+  for (const controller of controllers.values()) controller.abort()
+  controllers.clear()
+}
