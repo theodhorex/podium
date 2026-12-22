@@ -714,3 +714,137 @@ async function agyStream(
   }
 }
 
+function codexFailure(code: number | null, detail: string): string {
+  const text = tailError(detail)
+  if (/not logged|login|unauthor|401|invalid.*token|token.*expired|refresh token|authentication/i.test(text)) {
+    return 'CLI Codex belum login atau sesi ChatGPT kedaluwarsa. Jalankan "codex login" di terminal, lalu coba lagi.'
+  }
+  if (/rate.?limit|429|quota|usage limit|too many requests/i.test(text)) {
+    return 'Kuota atau batas pakai CLI Codex sedang tercapai. Coba lagi beberapa saat atau pilih model/penyedia lain.'
+  }
+  return `CLI Codex gagal${code ? ` (kode ${code})` : ''}${text ? `: ${text}` : '.'}`
+}
+
+async function codexStream(
+  req: LlmStreamRequest,
+  settings: Settings,
+  signal: AbortSignal,
+  onDelta: DeltaFn
+): Promise<void> {
+  const exe = findExecutable('codex')
+  if (!exe) throw new Error(getProviderStatus(settings).openai.detail)
+  const realHome = join(homedir(), '.codex')
+  const sourceAuth = codexAuthPath()
+  if (!existsSync(sourceAuth)) throw new Error(getProviderStatus(settings).openai.detail)
+
+  const root = mkdtempSync(join(tmpdir(), 'podium-codex-'))
+  const codexHome = join(root, 'home')
+  const cwd = join(root, 'cwd')
+  mkdirSync(codexHome, { recursive: true })
+  mkdirSync(cwd, { recursive: true })
+  const tempAuth = join(codexHome, 'auth.json')
+  let originalAuth: string | null = null
+
+  try {
+    originalAuth = readFileSync(sourceAuth, 'utf8')
+    writeFileSync(tempAuth, originalAuth, { encoding: 'utf8', mode: 0o600 })
+
+    const imagePath = req.imageDataUrl ? writeScreenshot(cwd, req.imageDataUrl) : undefined
+    const prompt = buildCliPrompt(req, Boolean(imagePath))
+    const model = settings.openaiCliModel.trim() || DEFAULT_SETTINGS.openaiCliModel
+    const args = [
+      'exec',
+      '--skip-git-repo-check',
+      '--ephemeral',
+      '--ignore-user-config',
+      '--ignore-rules',
+      '--json',
+      '--color',
+      'never',
+      '--sandbox',
+      'read-only',
+      '-m',
+      model
+    ]
+    if (imagePath) args.push('-i', imagePath)
+    args.push('-')
+
+    let agentText = ''
+    const nonfatalErrors: string[] = []
+    let fatalError = ''
+
+    const result = await runCli({
+      label: 'CLI Codex',
+      command: exe,
+      args,
+      cwd,
+      env: { ...process.env, CODEX_HOME: codexHome },
+      stdin: prompt,
+      signal,
+      timeoutMessage:
+        'Waktu habis setelah 120 detik saat menunggu CLI Codex. Coba lagi atau pilih model/penyedia lain.',
+      onLine: (line) => {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('{')) return
+        let obj: any
+        try {
+          obj = JSON.parse(trimmed)
+        } catch {
+          return
+        }
+        if (obj.type === 'item.completed' && obj.item) {
+          const item = obj.item
+          if (item.type === 'agent_message' && typeof item.text === 'string' && item.text) {
+            if (!agentText) {
+              agentText = item.text
+              onDelta(item.text)
+            } else if (item.text.startsWith(agentText)) {
+              const missing = item.text.slice(agentText.length)
+              if (missing) onDelta(missing)
+              agentText = item.text
+            } else {
+              onDelta(`\n\n${item.text}`)
+              agentText += `\n\n${item.text}`
+            }
+          } else if (item.type === 'error' && typeof item.message === 'string') {
+            nonfatalErrors.push(item.message)
+          }
+        } else if (obj.type === 'turn.failed' || obj.type === 'error') {
+          fatalError = pickError(obj.error) || pickError(obj) || 'kesalahan tidak diketahui'
+        }
+      }
+    })
+
+    if (fatalError) throw new Error(codexFailure(null, fatalError))
+    if (result.code !== 0) {
+      throw new Error(codexFailure(result.code, [result.stderr, ...nonfatalErrors].join('\n')))
+    }
+    if (!agentText.trim()) {
+      if (nonfatalErrors.length) {
+        throw new Error(codexFailure(null, nonfatalErrors.join('\n')))
+      }
+      throw new Error('CLI Codex mengembalikan respons kosong. Coba lagi atau pilih model lain.')
+    }
+  } finally {
+    try {
+      if (originalAuth !== null && existsSync(tempAuth)) {
+        const updated = readFileSync(tempAuth, 'utf8')
+        if (updated !== originalAuth && updated.trim()) {
+          mkdirSync(realHome, { recursive: true })
+          const tmp = `${sourceAuth}.tmp`
+          writeFileSync(tmp, updated, { encoding: 'utf8', mode: 0o600 })
+          renameSync(tmp, sourceAuth)
+          try {
+            chmodSync(sourceAuth, 0o600)
+          } catch {
+            /* best effort */
+          }
+        }
+      }
+    } catch {
+      /* auth sync is best effort */
+    }
+    cleanupDir(root)
+  }
+}
+
