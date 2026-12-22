@@ -102,3 +102,127 @@ function toggleOverlay(): boolean {
   return isOverlayOpen()
 }
 
+function createOverlayWindow(): void {
+  if (overlayWindow && !overlayWindow.isDestroyed()) return
+  const win = new BrowserWindow({
+    width: 470,
+    height: 620,
+    minWidth: 340,
+    minHeight: 200,
+    show: false,
+    frame: false,
+    transparent: true,
+    resizable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    title: 'Podium — Overlay',
+    webPreferences: {
+      preload: preloadPath,
+      sandbox: false,
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+      spellcheck: false
+    }
+  })
+  overlayWindow = win
+
+  try {
+    win.setAlwaysOnTop(true, 'screen-saver')
+  } catch {
+    win.setAlwaysOnTop(true)
+  }
+  try {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  } catch {
+    /* ignore */
+  }
+  applyContentProtection()
+
+  win.on('close', (event) => {
+    if (!quitting) {
+      event.preventDefault()
+      hideOverlay()
+    }
+  })
+  win.on('closed', () => {
+    if (overlayWindow === win) {
+      overlayWindow = null
+      overlayVisible = false
+    }
+  })
+  win.once('ready-to-show', () => {
+    showOverlay()
+  })
+  win.webContents.on('did-finish-load', () => {
+    if (!win.isDestroyed() && lastSnapshot) {
+      win.webContents.send(IPC.liveSnapshot, lastSnapshot)
+    }
+  })
+
+  if (rendererUrl) {
+    void win.loadURL(`${rendererUrl}?overlay=1`)
+  } else {
+    void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { overlay: '1' } })
+  }
+}
+
+function createMainWindow(): void {
+  const win = new BrowserWindow({
+    width: 1340,
+    height: 880,
+    minWidth: 1040,
+    minHeight: 700,
+    show: false,
+    backgroundColor: '#0b0d0c',
+    title: 'Podium',
+    titleBarStyle: 'hidden',
+    ...(process.platform !== 'darwin'
+      ? {
+          titleBarOverlay: {
+            color: '#0b0d0c',
+            symbolColor: '#aab6ad',
+            height: 44
+          }
+        }
+      : {}),
+    webPreferences: {
+      preload: preloadPath,
+      sandbox: false,
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+      spellcheck: false
+    }
+  })
+  mainWindow = win
+
+  win.once('ready-to-show', () => {
+    win.show()
+    applyContentProtection()
+    notifyOverlayVisibility()
+  })
+  win.on('closed', () => {
+    mainWindow = null
+    if (process.platform !== 'darwin') {
+      quitting = true
+      if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.destroy()
+      overlayWindow = null
+      overlayVisible = false
+      app.quit()
+    }
+  })
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  if (rendererUrl) {
+    void win.loadURL(rendererUrl)
+  } else {
+    void win.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
