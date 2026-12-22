@@ -524,3 +524,81 @@ async function geminiStream(
   }
 }
 
+async function openaiStream(
+  req: LlmStreamRequest,
+  settings: Settings,
+  signal: AbortSignal,
+  onDelta: DeltaFn
+): Promise<void> {
+  const key = settings.openaiApiKey.trim()
+  const base = (settings.openaiBaseUrl.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '')
+  const model =
+    (req.imageDataUrl ? settings.openaiVisionModel : settings.openaiModel).trim() ||
+    DEFAULT_SETTINGS.openaiModel
+
+  const content = req.imageDataUrl
+    ? [
+        { type: 'text', text: req.user },
+        { type: 'image_url', image_url: { url: req.imageDataUrl } }
+      ]
+    : req.user
+
+  const makeBody = (withJson: boolean): Record<string, unknown> => ({
+    model,
+    stream: true,
+    temperature: req.temperature ?? 0.6,
+    ...(req.maxOutputTokens ? { max_tokens: req.maxOutputTokens } : {}),
+    ...(withJson ? { response_format: { type: 'json_object' } } : {}),
+    messages: [
+      { role: 'system', content: req.system },
+      { role: 'user', content }
+    ]
+  })
+
+  const call = (withJson: boolean): Promise<Response> =>
+    fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`
+      },
+      body: JSON.stringify(makeBody(withJson))
+    })
+
+  let res = await call(Boolean(req.json))
+  if (!res.ok && res.status === 400 && req.json) {
+    const firstError = await res.text().catch(() => '')
+    res = await call(false)
+    if (!res.ok) {
+      const body = await res.text().catch(() => '')
+      throw new Error(`Kesalahan AI (${res.status}): ${extractApiError(body || firstError)}`)
+    }
+  } else if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`Kesalahan AI (${res.status}): ${extractApiError(body)}`)
+  }
+
+  let produced = 0
+  await consumeSse(res, signal, (data) => {
+    if (data === '[DONE]') return
+    let json: any
+    try {
+      json = JSON.parse(data)
+    } catch {
+      return
+    }
+    if (json.error) throw new Error(json.error.message || 'Kesalahan AI')
+    const delta = json.choices?.[0]?.delta?.content
+    if (typeof delta === 'string' && delta) {
+      produced += delta.length
+      onDelta(delta)
+    }
+  })
+  if (produced === 0 && !signal.aborted) {
+    throw new Error(
+      'Penyedia AI mengembalikan respons kosong. Periksa nama model dan pengaturan.'
+    )
+  }
+}
+
