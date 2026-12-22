@@ -602,3 +602,115 @@ async function openaiStream(
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* CLI backends                                                        */
+/* ------------------------------------------------------------------ */
+
+function agyFailure(code: number | null, detail: string): string {
+  const text = tailError(detail)
+  if (/not logged|login|unauthor|401|invalid_grant|auth/i.test(text)) {
+    return 'CLI Antigravity (agy) belum login atau sesi Google kedaluwarsa. Jalankan "agy" di terminal untuk masuk, lalu coba lagi.'
+  }
+  return `CLI Antigravity (agy) gagal${code ? ` (kode ${code})` : ''}${text ? `: ${text}` : '.'}`
+}
+
+async function agyStream(
+  req: LlmStreamRequest,
+  settings: Settings,
+  signal: AbortSignal,
+  onDelta: DeltaFn
+): Promise<void> {
+  const exe = findExecutable('agy')
+  if (!exe) throw new Error(getProviderStatus(settings).gemini.detail)
+  const cwd = mkdtempSync(join(tmpdir(), 'podium-agy-'))
+  try {
+    const imagePath = req.imageDataUrl ? writeScreenshot(cwd, req.imageDataUrl) : undefined
+    const prompt = buildCliPrompt(req, Boolean(imagePath), imagePath)
+    const selected = settings.geminiCliModel.trim() || DEFAULT_SETTINGS.geminiCliModel
+    const match = /^(.*)-(xhigh|high|medium|low|max|none)$/i.exec(selected)
+    const base = match ? match[1] : selected
+    const effort = match ? match[2].toLowerCase() : ''
+    const args = [
+      '--disable-slash-commands',
+      '--output-format',
+      'stream-json',
+      '--model',
+      base
+    ]
+    if (effort) args.push('--effort', effort)
+    args.push(`--print=${prompt}`)
+
+    let streamed = ''
+    let finalText = ''
+    let failure = ''
+
+    const result = await runCli({
+      label: 'CLI Antigravity (agy)',
+      command: exe,
+      args,
+      cwd,
+      signal,
+      timeoutMessage:
+        'Waktu habis setelah 120 detik saat menunggu CLI Antigravity (agy). Coba model lain atau periksa koneksi.',
+      onLine: (line) => {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('{')) return
+        let obj: any
+        try {
+          obj = JSON.parse(trimmed)
+        } catch {
+          return
+        }
+        if (obj.event === 'step_update' || obj.step_update) {
+          const update = obj.step_update ?? obj
+          const delta = update.text_delta ?? update.textDelta
+          if (update.step_type === 'agent_response' && typeof delta === 'string' && delta) {
+            streamed += delta
+            onDelta(delta)
+          }
+        }
+        if (obj.event === 'result' || obj.result) {
+          const res = obj.result ?? obj
+          if (typeof res.response === 'string') finalText = res.response
+          if (res.status && String(res.status).toUpperCase() !== 'SUCCESS') {
+            failure =
+              pickError(res.error) ||
+              pickError(res.message) ||
+              (typeof res.response === 'string' && res.response.trim() ? res.response.trim() : '') ||
+              `status ${res.status}`
+          }
+        }
+      }
+    })
+
+    if (failure) throw new Error(`CLI Antigravity (agy) gagal: ${failure}`)
+    if (result.code !== 0) throw new Error(agyFailure(result.code, result.stderr))
+
+    if (finalText) {
+      if (!streamed.trim()) {
+        onDelta(finalText)
+        streamed = finalText
+      } else if (finalText.startsWith(streamed)) {
+        const missing = finalText.slice(streamed.length)
+        if (missing) onDelta(missing)
+        streamed = finalText
+      } else {
+        const finalTrimmed = finalText.trim()
+        const streamedTrimmed = streamed.trim()
+        if (finalTrimmed.startsWith(streamedTrimmed)) {
+          const missing = finalTrimmed.slice(streamedTrimmed.length)
+          if (missing.trim()) onDelta(missing)
+        }
+      }
+    }
+
+    if (!streamed.trim()) {
+      throw new Error(
+        'CLI Antigravity (agy) mengembalikan respons kosong. Coba lagi atau pilih model lain.'
+      )
+    }
+  } finally {
+    cleanupDir(cwd)
+  }
+}
+
