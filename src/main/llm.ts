@@ -168,3 +168,231 @@ export function getProviderStatus(override?: Partial<Settings>): LlmProviderStat
   return { gemini, openai, opencode: opencodeStatus }
 }
 
+/* ------------------------------------------------------------------ */
+/* Shared CLI process runner                                           */
+/* ------------------------------------------------------------------ */
+
+interface CliOptions {
+  label: string
+  command: string
+  args: string[]
+  cwd: string
+  env?: NodeJS.ProcessEnv
+  stdin?: string
+  signal: AbortSignal
+  timeoutMs?: number
+  timeoutMessage: string
+  onLine?: (line: string) => void
+}
+
+interface CliResult {
+  code: number | null
+  stderr: string
+}
+
+function killProcessTree(child: ReturnType<typeof spawn>, sig: NodeJS.Signals): void {
+  if (child.pid == null) return
+  if (process.platform === 'win32') {
+    try {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+    } catch {
+      /* best effort */
+    }
+    try {
+      child.kill(sig)
+    } catch {
+      /* best effort */
+    }
+    return
+  }
+  try {
+    process.kill(-child.pid, sig)
+  } catch {
+    try {
+      child.kill(sig)
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+function runCli(opts: CliOptions): Promise<CliResult> {
+  return new Promise<CliResult>((resolve, reject) => {
+    if (opts.signal.aborted) {
+      reject(new Error('Dibatalkan.'))
+      return
+    }
+
+    let child: ReturnType<typeof spawn> | null = null
+    let settled = false
+    let stdoutBuffer = ''
+    let stderr = ''
+    let handlerError: unknown = null
+    let timedOut = false
+    let aborted = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let killTimer: ReturnType<typeof setTimeout> | null = null
+
+    const cleanup = (): void => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      if (killTimer) {
+        clearTimeout(killTimer)
+        killTimer = null
+      }
+      opts.signal.removeEventListener('abort', onAbort)
+    }
+
+    const settle = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      fn()
+    }
+
+    const terminate = (): void => {
+      if (!child) return
+      killProcessTree(child, 'SIGTERM')
+      killTimer = setTimeout(() => {
+        if (child) killProcessTree(child, 'SIGKILL')
+      }, 500)
+    }
+
+    const onAbort = (): void => {
+      aborted = true
+      terminate()
+    }
+
+    try {
+      child = spawn(opts.command, opts.args, {
+        cwd: opts.cwd,
+        env: opts.env ?? process.env,
+        shell: false,
+        detached: process.platform !== 'win32',
+        stdio: ['pipe', 'pipe', 'pipe']
+      })
+    } catch (err) {
+      reject(new Error(`Gagal menjalankan ${opts.label}: ${errorMessage(err)}`))
+      return
+    }
+
+    opts.signal.addEventListener('abort', onAbort, { once: true })
+    timer = setTimeout(() => {
+      timedOut = true
+      terminate()
+    }, opts.timeoutMs ?? CLI_TIMEOUT_MS)
+
+    const handleLine = (line: string): void => {
+      const clean = line.replace(/\r$/, '')
+      if (!clean.trim() || !opts.onLine) return
+      try {
+        opts.onLine(clean)
+      } catch (err) {
+        handlerError = err
+        terminate()
+      }
+    }
+
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+
+    child.stdout?.on('data', (chunk: string) => {
+      stdoutBuffer += chunk
+      let idx = stdoutBuffer.indexOf('\n')
+      while (idx >= 0) {
+        const line = stdoutBuffer.slice(0, idx)
+        stdoutBuffer = stdoutBuffer.slice(idx + 1)
+        handleLine(line)
+        idx = stdoutBuffer.indexOf('\n')
+      }
+    })
+
+    child.stderr?.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-4000)
+    })
+
+    child.on('error', (err) => {
+      settle(() => reject(new Error(`Gagal menjalankan ${opts.label}: ${errorMessage(err)}`)))
+    })
+
+    child.on('close', (code) => {
+      if (stdoutBuffer.trim()) handleLine(stdoutBuffer)
+      if (handlerError) {
+        settle(() => reject(handlerError))
+        return
+      }
+      if (aborted) {
+        settle(() => reject(new Error('Dibatalkan.')))
+        return
+      }
+      if (timedOut) {
+        settle(() => reject(new Error(opts.timeoutMessage)))
+        return
+      }
+      settle(() => resolve({ code, stderr }))
+    })
+
+    if (child.stdin) {
+      child.stdin.on('error', () => undefined)
+      if (opts.stdin !== undefined) child.stdin.write(opts.stdin)
+      child.stdin.end()
+    }
+  })
+}
+
+function cleanupDir(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true })
+  } catch {
+    /* best effort */
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* CLI prompt & image helpers                                          */
+/* ------------------------------------------------------------------ */
+
+function buildCliPrompt(req: LlmStreamRequest, hasImage: boolean, imagePath?: string): string {
+  let prompt = `${req.system}\n\n---\n\n${req.user}`
+  if (req.json) {
+    prompt += '\n\nReturn ONLY valid JSON (no markdown fences, no commentary).'
+  }
+  if (hasImage) {
+    if (imagePath) {
+      prompt += `\n\nA screenshot of the candidate's screen is saved at this local file path: ${imagePath}\nYou may inspect that single image file (and no other file) to answer the task.`
+    } else {
+      prompt += "\n\nA screenshot of the candidate's screen is attached to this request for you to inspect."
+    }
+  }
+  prompt += `\n\nPodium CLI guardrail: You are acting as a text-only model behind a CLI wrapper. Do not run shell commands, create or edit files, browse the web, or call tools.${
+    hasImage ? ' You may only read the supplied screenshot image.' : ''
+  } Reply directly with the final answer.`
+  return prompt
+}
+
+function writeScreenshot(dir: string, dataUrl: string): string {
+  const match = /^data:([^;]+);base64,(.*)$/s.exec(dataUrl)
+  if (!match) throw new Error('Data gambar yang dilampirkan ke permintaan tidak valid.')
+  const mime = match[1].toLowerCase()
+  const ext =
+    mime.includes('jpeg') || mime.includes('jpg')
+      ? '.jpg'
+      : mime.includes('webp')
+        ? '.webp'
+        : mime.includes('gif')
+          ? '.gif'
+          : '.png'
+  mkdirSync(dir, { recursive: true })
+  const target = join(dir, `screenshot${ext}`)
+  writeFileSync(target, Buffer.from(match[2], 'base64'))
+  return target
+}
+
+function tailError(text: string, max = 700): string {
+  const trimmed = text.trim()
+  if (!trimmed) return ''
+  return trimmed.length > max ? trimmed.slice(-max) : trimmed
+}
+
