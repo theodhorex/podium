@@ -215,3 +215,53 @@ export function saveProfile(next: CareerProfile): CareerProfile {
   return saved
 }
 
+function validId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{1,80}$/.test(id)
+}
+
+function readSessions(): SessionRecord[] {
+  const stored = readJson<SessionRecord[]>('sessions.json', [])
+  return Array.isArray(stored) ? stored.filter((s) => s && typeof s.id === 'string') : []
+}
+
+function toSummary(record: SessionRecord): SessionSummary {
+  return {
+    id: record.id,
+    title: record.title,
+    startedAt: record.startedAt,
+    endedAt: record.endedAt,
+    role: record.role,
+    mode: record.mode,
+    qaCount: Array.isArray(record.qa) ? record.qa.length : 0,
+    durationSec: Math.max(0, Math.round((record.endedAt - record.startedAt) / 1000))
+  }
+}
+
+export function listSessions(): SessionSummary[] {
+  return readSessions()
+    .map(toSummary)
+    .sort((a, b) => b.startedAt - a.startedAt)
+}
+
+export function getSession(id: string): SessionRecord | null {
+  if (!validId(id)) return null
+  return readSessions().find((s) => s.id === id) ?? null
+}
+
+export function saveSession(record: SessionRecord): SessionSummary[] {
+  if (!validId(record.id)) return listSessions()
+  const sessions = readSessions().filter((s) => s.id !== record.id)
+  sessions.push(record)
+  sessions.sort((a, b) => b.startedAt - a.startedAt)
+  // Keep storage bounded.
+  const trimmed = sessions.slice(0, 300)
+  writeJson('sessions.json', trimmed)
+  return trimmed.map(toSummary)
+}
+
+export function removeSession(id: string): SessionSummary[] {
+  if (!validId(id)) return listSessions()
+  const sessions = readSessions().filter((s) => s.id !== id)
+  writeJson('sessions.json', sessions)
+  return sessions.map(toSummary).sort((a, b) => b.startedAt - a.startedAt)
+}
