@@ -848,3 +848,96 @@ async function codexStream(
   }
 }
 
+function opencodeFailure(code: number | null, detail: string): string {
+  const text = tailError(detail)
+  if (/model.*not found|not found.*model|provider.*not found|unknown model|no such model/i.test(text)) {
+    return `Model OpenCode tidak ditemukan atau tidak tersedia: ${text}`
+  }
+  if (/rate.?limit|429|quota|too many requests/i.test(text)) {
+    return 'Model OpenCode gratis sedang dibatasi atau sibuk. Coba lagi atau pilih model gratis lain.'
+  }
+  if (/fetch failed|ECONNREFUSED|service|daemon|connect/i.test(text)) {
+    return `CLI OpenCode tidak dapat terhubung ke layanan lokalnya. Pastikan OpenCode sudah terpasang dan berjalan.${text ? ` Detail: ${text}` : ''}`
+  }
+  return `CLI OpenCode gagal${code ? ` (kode ${code})` : ''}${text ? `: ${text}` : '.'}`
+}
+
+async function opencodeStream(
+  req: LlmStreamRequest,
+  settings: Settings,
+  signal: AbortSignal,
+  onDelta: DeltaFn
+): Promise<void> {
+  const exe = findExecutable('opencode')
+  if (!exe) throw new Error(getProviderStatus(settings).opencode.detail)
+  const cwd = mkdtempSync(join(tmpdir(), 'podium-opencode-'))
+  try {
+    const imagePath = req.imageDataUrl ? writeScreenshot(cwd, req.imageDataUrl) : undefined
+    const prompt = buildCliPrompt(req, Boolean(imagePath))
+    const model = settings.opencodeModel.trim() || DEFAULT_SETTINGS.opencodeModel
+    const args = ['run', '--format', 'json', '-m', model]
+    if (imagePath) args.push('--file', imagePath)
+    args.push(prompt)
+
+    const emittedByPart = new Map<string, string>()
+    let produced = 0
+    let cliError = ''
+
+    const result = await runCli({
+      label: 'CLI OpenCode',
+      command: exe,
+      args,
+      cwd,
+      signal,
+      timeoutMessage:
+        'Waktu habis setelah 120 detik saat menunggu CLI OpenCode. Model gratis kadang sibuk — coba lagi atau pilih model lain.',
+      onLine: (line) => {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('{')) return
+        let obj: any
+        try {
+          obj = JSON.parse(trimmed)
+        } catch {
+          return
+        }
+        if (obj.type === 'error' || obj.type === 'session.error') {
+          cliError = pickError(obj.error) || pickError(obj) || 'kesalahan tidak diketahui'
+          return
+        }
+        if (obj.type === 'text' && obj.part) {
+          const part = obj.part
+          if (part.type !== 'text' || typeof part.text !== 'string' || !part.text) return
+          const id = typeof part.id === 'string' && part.id ? part.id : ''
+          if (!id) {
+            produced += part.text.length
+            onDelta(part.text)
+            return
+          }
+          const prev = emittedByPart.get(id) ?? ''
+          if (part.text === prev) return
+          if (part.text.startsWith(prev)) {
+            const delta = part.text.slice(prev.length)
+            emittedByPart.set(id, part.text)
+            if (delta) {
+              produced += delta.length
+              onDelta(delta)
+            }
+          } else {
+            emittedByPart.set(id, prev + part.text)
+            produced += part.text.length
+            onDelta(part.text)
+          }
+        }
+      }
+    })
+
+    if (cliError) throw new Error(opencodeFailure(result.code, cliError))
+    if (result.code !== 0) throw new Error(opencodeFailure(result.code, result.stderr))
+    if (!produced) {
+      throw new Error('CLI OpenCode mengembalikan respons kosong. Coba lagi atau pilih model lain.')
+    }
+  } finally {
+    cleanupDir(cwd)
+  }
+}
+
