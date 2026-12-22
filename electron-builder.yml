@@ -1,0 +1,18 @@
+appId: ai.podium.desktop
+productName: Podium
+directories:
+  buildResources: resources
+  output: dist
+files:
+  - out/**/*
+  - package.json
+npmRebuild: false
+mac:
+  target: dmg
+  category: public.app-category.productivity
+win:
+  target: nsis
+linux:
+  target: AppImage
+  category: Utility
+  synopsis: Copilot wawancara dengan transkripsi langsung dan poin jawaban real-time
