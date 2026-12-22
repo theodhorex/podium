@@ -662,3 +662,203 @@ export function demoGlance(question: string, profile: CareerProfile, settings: S
     .join('\n')
 }
 
+const FENCE = '```'
+
+export function demoCoding(question: string, lang: DemoLang = 'id'): string {
+  const q = question.toLowerCase()
+  const id = lang === 'id'
+  const T = id
+    ? { approach: 'PENDEKATAN', code: 'KODE', complexity: 'KOMPLEKSITAS' }
+    : { approach: 'APPROACH', code: 'CODE', complexity: 'COMPLEXITY' }
+  const timeLabel = id ? 'Waktu' : 'Time'
+  const spaceLabel = id ? 'Ruang' : 'Space'
+
+  if (/\b(rate limit|rate-limit|rate limiter|throttl|pembatas laju)\b/.test(q)) {
+    if (id) {
+      return [
+        T.approach,
+        '- Token bucket per API key (atau per pengguna/IP): setiap bucket diisi ulang dengan laju tetap dan memiliki kapasitas burst.',
+        '- Permintaan hanya diizinkan jika bucket masih memiliki minimal satu token; jika tidak, kembalikan 429 dengan Retry-After.',
+        '- Simpan bucket di penyimpanan bersama seperti Redis agar setiap instance API menegakkan batas yang sama secara atomik.',
+        '',
+        `${FENCE}python`,
+        'import time',
+        '',
+        'class TokenBucket:',
+        '    def __init__(self, rate: float, capacity: int):',
+        '        self.rate = rate            # token yang ditambahkan per detik',
+        '        self.capacity = capacity    # burst maksimum',
+        '        self.tokens = float(capacity)',
+        '        self.updated_at = time.monotonic()',
+        '',
+        '    def allow(self, cost: float = 1.0) -> bool:',
+        '        now = time.monotonic()',
+        '        elapsed = now - self.updated_at',
+        '        self.updated_at = now',
+        '        self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)',
+        '        if self.tokens >= cost:',
+        '            self.tokens -= cost',
+        '            return True',
+        '        return False',
+        FENCE,
+        '',
+        T.complexity,
+        `${timeLabel}: O(1) per permintaan — satu perhitungan isi ulang dan pemeriksaan. ${spaceLabel}: O(1) per bucket (total O(keys)).`
+      ].join('\n')
+    }
+    return [
+      T.approach,
+      '- Token bucket per API key (or per user/IP): each bucket refills at a fixed rate and holds a burst capacity.',
+      '- A request is allowed only if the bucket has at least one token; otherwise return 429 with Retry-After.',
+      '- Keep buckets in a shared store such as Redis so every API instance enforces the same limit atomically.',
+      '',
+      `${FENCE}python`,
+      'import time',
+      '',
+      'class TokenBucket:',
+      '    def __init__(self, rate: float, capacity: int):',
+      '        self.rate = rate            # tokens added per second',
+      '        self.capacity = capacity    # maximum burst',
+      '        self.tokens = float(capacity)',
+      '        self.updated_at = time.monotonic()',
+      '',
+      '    def allow(self, cost: float = 1.0) -> bool:',
+      '        now = time.monotonic()',
+      '        elapsed = now - self.updated_at',
+      '        self.updated_at = now',
+      '        self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)',
+      '        if self.tokens >= cost:',
+      '            self.tokens -= cost',
+      '            return True',
+      '        return False',
+      FENCE,
+      '',
+      T.complexity,
+      'Time: O(1) per request — one refill calculation and check. Space: O(1) per bucket (O(keys) total).'
+    ].join('\n')
+  }
+
+  if (/\b(lru|cache)\b/.test(q)) {
+    return [
+      T.approach,
+      id
+        ? '- Hash map untuk lookup O(1) ditambah doubly linked list (atau OrderedDict) untuk melacak recency.'
+        : '- Hash map for O(1) lookups plus a doubly linked list (or OrderedDict) to track recency.',
+      id
+        ? '- Saat baca, pindahkan entri ke depan; saat menulis melebihi kapasitas, keluarkan entri yang paling lama tidak digunakan.'
+        : '- On read, move the entry to the front; on write past capacity, evict the least recently used entry.',
+      '',
+      `${FENCE}python`,
+      'from collections import OrderedDict',
+      '',
+      'class LRUCache:',
+      '    def __init__(self, capacity: int):',
+      '        self.capacity = capacity',
+      '        self.data = OrderedDict()',
+      '',
+      '    def get(self, key: int) -> int:',
+      '        if key not in self.data:',
+      '            return -1',
+      '        self.data.move_to_end(key)',
+      '        return self.data[key]',
+      '',
+      '    def put(self, key: int, value: int) -> None:',
+      '        if key in self.data:',
+      '            self.data.move_to_end(key)',
+      '        self.data[key] = value',
+      '        if len(self.data) > self.capacity:',
+      '            self.data.popitem(last=False)',
+      FENCE,
+      '',
+      T.complexity,
+      id
+        ? `${timeLabel}: O(1) untuk get dan put — operasi ordered dict berjalan dalam waktu konstan. ${spaceLabel}: O(capacity).`
+        : 'Time: O(1) for get and put — ordered dict operations are constant time. Space: O(capacity).'
+    ].join('\n')
+  }
+
+  if (/\b(two sum|pair.*target|complement)\b|dua angka|dua bilangan|pasangan.*target|komplemen/.test(q)) {
+    return [
+      T.approach,
+      id
+        ? "- Pindai sekali, simpan indeks setiap nilai di hash map."
+        : "- Scan once, storing each value's index in a hash map.",
+      id
+        ? '- Untuk setiap angka, periksa apakah komplemennya (target - angka) sudah pernah muncul.'
+        : '- For each number, check whether its complement (target - number) was already seen.',
+      '',
+      `${FENCE}python`,
+      'def two_sum(nums, target):',
+      '    seen = {}',
+      '    for i, n in enumerate(nums):',
+      '        if target - n in seen:',
+      '            return [seen[target - n], i]',
+      '        seen[n] = i',
+      '    return []',
+      FENCE,
+      '',
+      T.complexity,
+      id
+        ? `${timeLabel}: O(n) — satu kali lintasan dengan lookup map O(1). ${spaceLabel}: O(n) — kasus terburuk semua nilai disimpan.`
+        : 'Time: O(n) — single pass with O(1) map lookups. Space: O(n) — worst case all values stored.'
+    ].join('\n')
+  }
+
+  if (/\b(debounce|throttle|javascript|\bjs\b)\b/.test(q)) {
+    return [
+      T.approach,
+      id
+        ? '- Simpan id timer di closure; setiap pemanggilan menghapus timer sebelumnya dan menjadwalkan timer baru.'
+        : '- Keep a timer id in the closure; every call clears the previous timer and schedules a new one.',
+      id
+        ? '- Teruskan argumen terbaru dan pertahankan `this` saat timer berjalan.'
+        : '- Forward the latest arguments and preserve `this` when the timer fires.',
+      '',
+      `${FENCE}javascript`,
+      'function debounce(fn, wait = 300) {',
+      '  let timer = null;',
+      '  return function debounced(...args) {',
+      '    clearTimeout(timer);',
+      '    timer = setTimeout(() => {',
+      '      timer = null;',
+      '      fn.apply(this, args);',
+      '    }, wait);',
+      '  };',
+      '}',
+      FENCE,
+      '',
+      T.complexity,
+      id
+        ? `${timeLabel}: O(1) per pemanggilan — satu clearTimeout dan setTimeout. ${spaceLabel}: O(1) — satu timer tertunda.`
+        : 'Time: O(1) per call — one clearTimeout and setTimeout. Space: O(1) — a single pending timer.'
+    ].join('\n')
+  }
+
+  return [
+    T.approach,
+    id
+      ? '- Gunakan sliding window dengan hash map: perluas batas kanan, dan kecilkan dari kiri begitu batasan dilanggar.'
+      : '- Use a sliding window with a hash map: expand the right edge, and shrink from the left as soon as the constraint is violated.',
+    id
+      ? '- Lacak jendela valid terbaik yang pernah terlihat; setiap indeks masuk dan keluar jendela paling banyak satu kali.'
+      : '- Track the best valid window seen so far; each index enters and leaves the window at most once.',
+    '',
+    `${FENCE}python`,
+    'def longest_unique_substring(s: str) -> int:',
+    '    last_seen = {}',
+    '    left = 0',
+    '    best = 0',
+    '    for right, ch in enumerate(s):',
+    '        if ch in last_seen and last_seen[ch] >= left:',
+    '            left = last_seen[ch] + 1',
+    '        last_seen[ch] = right',
+    '        best = max(best, right - left + 1)',
+    '    return best',
+    FENCE,
+    '',
+    T.complexity,
+    id
+      ? `${timeLabel}: O(n) — setiap karakter dikunjungi sekali. ${spaceLabel}: O(min(n, alphabet)) untuk peta indeks terakhir terlihat.`
+      : 'Time: O(n) — every character is visited once. Space: O(min(n, alphabet)) for the last-seen index map.'
+  ].join('\n')
+}
