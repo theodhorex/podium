@@ -169,3 +169,95 @@ function handleMessage(s: Session, ws: WebSocket, raw: WebSocket.RawData): void 
   }
 }
 
+export async function startStt(opts: SttStartOptions): Promise<{ ok: boolean; error?: string }> {
+  const settings = getSettings()
+  const key = settings.deepgramApiKey.trim()
+  if (!key) {
+    return {
+      ok: false,
+      error:
+        'Kunci API Deepgram belum ada. Tambahkan di Pengaturan → Speech-to-text untuk memakai audio langsung.'
+    }
+  }
+
+  await stopStt(opts.source)
+
+  const session: Session = {
+    source: opts.source,
+    ws: null,
+    opts: {
+      ...opts,
+      model: settings.sttModel.trim() || 'nova-3',
+      language: settings.sttLanguage || 'multi',
+      sampleRate: opts.sampleRate || 16000
+    },
+    active: true,
+    closing: false,
+    attempts: 0,
+    apiKey: key,
+    fatal: false
+  }
+  sessions.set(opts.source, session)
+  connect(session)
+  return { ok: true }
+}
+
+function toBuffer(chunk: unknown): Buffer | null {
+  if (Buffer.isBuffer(chunk)) return chunk
+  if (chunk instanceof ArrayBuffer) return Buffer.from(new Uint8Array(chunk))
+  if (ArrayBuffer.isView(chunk)) {
+    return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+  }
+  if (Array.isArray(chunk)) {
+    try {
+      return Buffer.concat(chunk.map((c) => Buffer.from(c as ArrayBuffer)))
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+export function sendSttAudio(source: SttSource, chunk: unknown): void {
+  const s = sessions.get(source)
+  if (!s || !s.ws || s.ws.readyState !== WebSocket.OPEN) return
+  const buf = toBuffer(chunk)
+  if (!buf || buf.length === 0) return
+  // Drop audio if the socket is badly backed up rather than growing memory forever.
+  if (s.ws.bufferedAmount > 2_000_000) return
+  try {
+    s.ws.send(buf, { binary: true })
+  } catch {
+    /* socket closing */
+  }
+}
+
+export async function stopStt(source: SttSource): Promise<void> {
+  const s = sessions.get(source)
+  if (!s) return
+  sessions.delete(source)
+  s.active = false
+  s.closing = true
+  cleanupTimers(s)
+  const ws = s.ws
+  s.ws = null
+  if (ws) {
+    try {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'CloseStream' }))
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      ws.close(1000)
+    } catch {
+      /* ignore */
+    }
+  }
+  emit({ kind: 'status', source, state: 'closed' })
+}
+
+export async function stopAllStt(): Promise<void> {
+  await Promise.all([...sessions.keys()].map((source) => stopStt(source)))
+}
