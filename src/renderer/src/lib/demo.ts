@@ -195,3 +195,257 @@ const QUESTIONS_RE =
 const CODING_RE =
   /\b(rate limit|rate-limit|rate limiter|throttl|pembatas laju|design a|design an|system design|desain sistem|rancang|merancang|implementasi|implement|tulis (fungsi|kode|program)|buatkan (fungsi|kode|program)|algoritma|kompleksitas|struktur data|query sql|lru|two sum|debounce)\b/i
 
+export function demoAnswer(question: string, profile: CareerProfile, settings: Settings): string {
+  const q = question.toLowerCase()
+  const lang = detectQuestionLang(question, settings)
+  const id = lang === 'id'
+  const exp = topExp(profile)
+  const expHl = expHighlights(exp)
+  const project = topProject(profile)
+  const projHl = projHighlights(project)
+  const story = topStory(profile)
+  const expEn = expHl.map(englishCopy).filter(Boolean)
+  const projEn = projHl.map(englishCopy).filter(Boolean)
+  const summaryEn = englishCopy(profile.summary)
+  const projectDescEn = project ? englishCopy(project.description) : ''
+  const storyEn = story
+    ? {
+        title: englishCopy(story.title),
+        situation: englishCopy(story.situation),
+        task: englishCopy(story.task),
+        action: englishCopy(story.action),
+        result: englishCopy(story.result)
+      }
+    : null
+  const skills = profile.skills.map(clean).filter(Boolean)
+  const headline = clean(profile.headline)
+  const target = clean(settings.targetRole) || (id ? 'posisi ini' : 'this role')
+
+  if (BEHAVIORAL_RE.test(q)) {
+    if (story) {
+      const localized = id
+        ? {
+            title: clean(story.title),
+            situation: clean(story.situation),
+            task: clean(story.task),
+            action: clean(story.action),
+            result: clean(story.result)
+          }
+        : storyEn
+      const parts = [
+        localized?.title ? sentence(localized.title) : '',
+        localized?.situation ? sentence(localized.situation) : '',
+        localized?.task ? sentence(localized.task) : '',
+        localized?.action ? sentence(localized.action) : '',
+        localized?.result ? sentence(localized.result) : ''
+      ].filter(Boolean)
+      if (parts.length >= 2) {
+        const takeaway = id
+          ? 'Pelajaran yang saya ambil dari situ adalah tetap tenang, menyampaikan trade-off sejak awal, dan menjaga semua orang fokus pada hasil, bukan pada perbedaannya.'
+          : 'What I took away from it was to stay calm, surface the trade-off early, and keep everyone focused on the outcome rather than the disagreement itself.'
+        return `${parts.join(' ')} ${takeaway}`
+      }
+    }
+    const ctx = id
+      ? expHl[0] ||
+        clean(profile.summary) ||
+        'sebuah proyek yang prioritasnya berubah di akhir siklus'
+      : expEn[0] ||
+        summaryEn ||
+        'a project where priorities shifted late in the cycle'
+    if (id) {
+      return `Contoh yang bagus adalah ${lowerFirst(stripEnd(ctx))}. Situasinya, kami harus menyelesaikan sesuatu dengan batasan nyata, dan tugas saya menjaga tim tetap selaras serta membuat trade-off menjadi jelas. Saya memecah masalahnya, menyepakati apa yang paling penting bersama orang-orang terkait, dan terus memberi kabar saat keadaan berubah. Pada akhirnya kami menyelesaikan bagian-bagian penting, dan saya belajar menyampaikan kekhawatiran lebih awal serta fokus pada tujuan bersama, bukan pada siapa yang benar.`
+    }
+    return `A good example is ${lowerFirst(stripEnd(ctx))}. The situation was that we had to deliver under real constraints, and my job was to keep the team aligned and make the trade-offs explicit. I broke the problem down, agreed on what mattered most with the people involved, and kept everyone updated as things changed. In the end we delivered on the important parts, and I learned to raise concerns early and focus on the shared goal rather than being right.`
+  }
+
+  if (INTRO_RE.test(q)) {
+    if (id) {
+      let out = `Saya ${headline || 'seorang engineer'}`
+      if (exp && (clean(exp.role) || clean(exp.company))) {
+        out += `, saat ini ${clean(exp.role) ? clean(exp.role) : 'bekerja'}${
+          clean(exp.company) ? ` di ${clean(exp.company)}` : ''
+        }`
+      }
+      out += '.'
+      if (clean(profile.summary)) out += ` ${sentence(profile.summary)}`
+      else if (expHl[0]) out += ` ${sentence(expHl[0])}`
+      if (expHl[1]) out += ` Baru-baru ini, saya ${lowerFirst(stripEnd(expHl[1]))}.`
+      if (skills.length) {
+        out += ` Saya paling menikmati pekerjaan yang memadukan ${joinList(skills, 3, 'id')}.`
+      }
+      out += ` Saya tertarik pada ${target} karena ini kesempatan membawa pengalaman tersebut ke tim yang peduli pada hasil yang sama.`
+      return out
+    }
+    let out = `I'm ${
+      headline ? `${/^[aeiou]/i.test(headline) ? 'an' : 'a'} ${headline}` : 'an engineer'
+    }`
+    if (exp && (clean(exp.role) || clean(exp.company))) {
+      out += `, currently ${clean(exp.role) ? clean(exp.role) : 'working'}${
+        clean(exp.company) ? ` at ${clean(exp.company)}` : ''
+      }`
+    }
+    out += '.'
+    if (summaryEn) out += ` ${sentence(summaryEn)}`
+    else if (expEn[0]) out += ` ${sentence(expEn[0])}`
+    if (expEn[1]) out += ` More recently, I ${lowerFirst(stripEnd(expEn[1]))}.`
+    if (skills.length) {
+      out += ` The work I enjoy most sits at the intersection of ${joinList(skills, 3, 'en')}.`
+    }
+    out += ` I'm keen on ${target} because it's a chance to bring that experience to a team that cares about the same outcomes.`
+    return out
+  }
+
+  if (WHY_RE.test(q)) {
+    if (id) {
+      const anchor = expHl[0]
+        ? ` Contohnya, saya ${lowerFirst(stripEnd(expHl[0]))}, dan itu persis jenis pekerjaan yang ingin terus saya lakukan.`
+        : ''
+      return `Saya tertarik pada ${target} karena dua alasan. Pertama, cakupan pekerjaannya sejalan dengan yang selama ini saya kerjakan${
+        skills.length ? ` — ${joinList(skills, 3, 'id')}` : ''
+      } — dan saya ingin lebih mendalami itu.${anchor} Kedua, saya mencari tim yang menghargai kepemilikan dan dampak yang jelas, dan posisi ini tampaknya menawarkan keduanya. Saya rasa saya bisa berkontribusi cepat dengan mengambil tanggung jawab dari ujung ke ujung, bertanya dengan baik sejak awal, dan menyelesaikan pekerjaan secara andal.`
+    }
+    const anchor = expEn[0]
+      ? ` For example, I ${lowerFirst(stripEnd(expEn[0]))}, and that's exactly the kind of work I want to keep doing.`
+      : ''
+    return `I'm interested in ${target} for two reasons. First, the scope lines up with what I've been doing${
+      skills.length ? ` — ${joinList(skills, 3, 'en')}` : ''
+    } — and I want to go deeper on it.${anchor} Second, I'm looking for a team where ownership and clear impact matter, and this role seems to offer both. I think I can contribute quickly by taking ownership end to end, asking good questions early, and shipping reliably.`
+  }
+
+  if (PROJECT_RE.test(q)) {
+    if (project) {
+      const parts: string[] = []
+      if (id) {
+        parts.push(`Salah satu proyek yang saya banggakan adalah ${clean(project.name) || 'proyek platform terbaru'}.`)
+        if (clean(project.description)) parts.push(sentence(project.description))
+        if (projHl[0]) parts.push(`Saya ${lowerFirst(stripEnd(projHl[0]))}.`)
+        if (projHl[1]) parts.push(`Saya juga ${lowerFirst(stripEnd(projHl[1]))}.`)
+        if (project.tech.map(clean).filter(Boolean).length) {
+          parts.push(`Stack yang digunakan adalah ${joinList(project.tech, 4, 'id')}.`)
+        }
+        parts.push(
+          'Yang membuatnya memuaskan adalah kepemilikan penuh dari ujung ke ujung — dari memahami masalah hingga merilis sesuatu yang terbukti membantu pengguna.'
+        )
+        return parts.join(' ')
+      }
+      parts.push(`One project I'm proud of is ${clean(project.name) || 'a recent platform project'}.`)
+      if (projectDescEn) parts.push(sentence(projectDescEn))
+      if (projEn[0]) parts.push(`I ${lowerFirst(stripEnd(projEn[0]))}.`)
+      if (projEn[1]) parts.push(`I also ${lowerFirst(stripEnd(projEn[1]))}.`)
+      if (project.tech.map(clean).filter(Boolean).length) {
+        parts.push(`The stack was ${joinList(project.tech, 4, 'en')}.`)
+      }
+      parts.push(
+        'What made it rewarding was owning it end to end — from understanding the problem to shipping something that measurably helped users.'
+      )
+      return parts.join(' ')
+    }
+    const ctx = id
+      ? expHl[0] ||
+        clean(profile.summary) ||
+        'membangun produk yang andal dari ide hingga peluncuran'
+      : expEn[0] ||
+        summaryEn ||
+        'building a reliable product from idea to launch'
+    if (id) {
+      return `Salah satu proyek yang saya banggakan adalah proyek di mana saya ${lowerFirst(stripEnd(ctx))}. Saya menangani pekerjaan itu dari memahami masalah hingga merilis dan mengukur hasilnya. Bagian tersulitnya adalah menjaga cakupan tetap ketat sambil memastikan kasus-kasus penting tertangani, jadi saya memecah pekerjaan menjadi bagian kecil, menyelaraskan diri dengan rekan-rekan sejak awal, dan memeriksa hasil di sepanjang jalan. Dari situ saya belajar bahwa prioritas yang jelas dan komunikasi yang konsisten sama pentingnya dengan kodenya.`
+    }
+    return `One project I'm proud of is one where I ${lowerFirst(stripEnd(ctx))}. I owned the work from understanding the problem through to shipping and measuring the result. The hard part was keeping the scope tight while making sure the important edge cases were handled, so I broke the work into small pieces, aligned with the people around me early, and checked results as I went. It taught me that clear priorities and steady communication matter as much as the code itself.`
+  }
+
+  if (STRENGTH_RE.test(q)) {
+    const s = skills.length
+      ? joinList(skills, 2, lang)
+      : id
+        ? 'memecah masalah yang ambigu menjadi langkah yang bisa dieksekusi'
+        : 'breaking ambiguous problems into shippable steps'
+    if (id) {
+      return `Kekuatan terbesar saya adalah ${s}. Saya paling produktif saat masalahnya agak ambigu: saya suka memahami tujuannya, memecahnya menjadi bagian kecil, dan menjaga semua orang sepaham soal trade-off.${
+        expHl[0] ? ` Misalnya, saya ${lowerFirst(stripEnd(expHl[0]))}.` : ''
+      } Kombinasi eksekusi langsung dan komunikasi yang jelas itulah yang akan saya bawa ke tim ini.`
+    }
+    return `My biggest strength is ${s}. I'm at my best when the problem is a bit ambiguous: I like to understand the goal, break it into small pieces, and keep everyone on the same page about trade-offs.${
+      expEn[0] ? ` For instance, I ${lowerFirst(stripEnd(expEn[0]))}.` : ''
+    } That combination of hands-on execution and clear communication is what I'd bring to this team.`
+  }
+
+  if (WEAKNESS_RE.test(q)) {
+    if (id) {
+      return `Salah satu hal yang saya perbaiki adalah memastikan saya tidak terlalu dalam menyelami masalah sebelum memeriksa asumsi. Di awal karier, saya sering menghabiskan terlalu banyak waktu menyempurnakan sesuatu sebelum membagikannya. Sekarang saya sengaja berbagi draf awal, meminta masukan cepat, dan membatasi waktu eksplorasi. Itu membuat saya lebih cepat dan hasilnya lebih baik, dan saya masih sesekali merasa tidak sabar — karena itu saya menjadikannya kebiasaan yang eksplisit.`
+    }
+    return `One thing I've worked on is making sure I don't go too deep on a problem before checking my assumptions. Earlier in my career I'd spend too long perfecting something before sharing it. Now I deliberately share early drafts, ask for quick feedback, and timebox my exploration. It's made me faster and the work better, and I still catch myself being impatient — which is why I keep it as an explicit habit.`
+  }
+
+  if (FUTURE_RE.test(q)) {
+    if (id) {
+      return `Dalam lima tahun, saya ingin menjadi orang yang dipercaya tim untuk menangani masalah tersulit — tetap dekat dengan keahlian teknis, tetapi juga membantu orang lain berkembang. Saya ingin lebih mendalami ${
+        skills.length ? joinList(skills, 2, 'id') : 'sisi teknis produk'
+      } sambil mengambil lebih banyak tanggung jawab atas hasil, bukan sekadar tugas. ${sentence(
+        target.charAt(0).toUpperCase() + target.slice(1)
+      )} tampak seperti tempat di mana pertumbuhan seperti itu mungkin terjadi.`
+    }
+    return `In five years I'd like to be someone the team trusts with the hardest problems — still close to the craft, but also helping others grow. I want to go deeper on ${
+      skills.length ? joinList(skills, 2, 'en') : 'the technical side of the product'
+    } while taking on more ownership of outcomes, not just tasks. ${sentence(
+      target.charAt(0).toUpperCase() + target.slice(1)
+    )} looks like a place where that kind of growth is possible.`
+  }
+
+  if (SALARY_RE.test(q)) {
+    if (id) {
+      return `Saya lebih suka memahami cakupan lengkap posisi ini terlebih dahulu, tetapi saya yakin kita bisa menemukan angka yang cocok untuk kedua pihak. Berdasarkan kondisi pasar dan yang saya bawa — ${
+        skills.length ? joinList(skills, 2, 'id') : 'pengalaman eksekusi langsung'
+      } — saya yakin kita bisa menyelaraskannya saat sampai di tahap itu.`
+    }
+    return `I'd rather learn more about the full scope of the role first, but I'm confident we can find a number that works for both sides. Based on the market and what I bring — ${
+      skills.length ? joinList(skills, 2, 'en') : 'hands-on delivery experience'
+    } — I'm sure we can align once we get to that stage.`
+  }
+
+  if (QUESTIONS_RE.test(q)) {
+    if (id) {
+      return `Ya, ada dua hal yang ingin saya ketahui. Pertama, bagaimana Anda mengukur keberhasilan di posisi ini dalam enam bulan pertama? Kedua, apa hambatan terbesar yang dihadapi tim saat ini, dan bagaimana posisi ini membantu mengatasinya?`
+    }
+    return `Yes, two things I'm curious about. First, how would you measure success in this role in the first six months? Second, what's the biggest bottleneck the team is facing right now, and how does this role help unblock it?`
+  }
+
+  if (CODING_RE.test(q)) {
+    return demoCoding(question, lang)
+  }
+
+  const anchor = id
+    ? expHl[0] ||
+      projHl[0] ||
+      'mengerjakan masalah yang membutuhkan analisis cermat sekaligus komunikasi yang jelas'
+    : expEn[0] ||
+      projEn[0] ||
+      'worked on a problem that needed both careful analysis and clear communication'
+  if (id) {
+    const expLabel =
+      exp && (clean(exp.role) || clean(exp.company))
+        ? ` Di posisi saya${clean(exp.role) ? ` sebagai ${clean(exp.role)}` : ''}${
+            clean(exp.company) ? ` di ${clean(exp.company)}` : ''
+          }, saya`
+        : ' Saya'
+    let out = `Saya beri contoh konkret.${expLabel} ${lowerFirst(stripEnd(anchor))}.`
+    out += expHl[1]
+      ? ` Saya ${lowerFirst(stripEnd(expHl[1]))}.`
+      : ' Saya fokus memahami tujuan terlebih dahulu, lalu pada beberapa hal yang paling berdampak.'
+    out += ` Hasilnya adalah kemajuan nyata yang bisa dilihat tim, dan itu pendekatan yang sama yang akan saya bawa ke sini: memperjelas tujuan, membuat trade-off eksplisit, dan menghasilkan sesuatu yang terukur.`
+    return out
+  }
+  const expLabel =
+    exp && (clean(exp.role) || clean(exp.company))
+      ? ` In my role${clean(exp.role) ? ` as ${clean(exp.role)}` : ''}${
+          clean(exp.company) ? ` at ${clean(exp.company)}` : ''
+        }, I`
+      : ' I'
+  let out = `Let me give you a concrete example.${expLabel} ${lowerFirst(stripEnd(anchor))}.`
+  out += expEn[1]
+    ? ` I ${lowerFirst(stripEnd(expEn[1]))}.`
+    : ' I focused on understanding the goal first, then on the few things that would move the needle most.'
+  out += ` The result was real progress the team could see, and it's the same approach I'd bring here: clarify the goal, make the trade-offs explicit, and deliver something measurable.`
+  return out
+}
+
