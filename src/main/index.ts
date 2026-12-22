@@ -226,3 +226,94 @@ function createMainWindow(): void {
   }
 }
 
+function registerHotkeys(): void {
+  globalShortcut.unregisterAll()
+  const s = getSettings()
+  const bind = (accel: string, action: HotkeyAction): void => {
+    const trimmed = accel.trim()
+    if (!trimmed) return
+    try {
+      globalShortcut.register(trimmed, () => {
+        if (action === 'toggle-overlay') toggleOverlay()
+        else sendToMain(IPC.hotkeyEvent, action)
+      })
+    } catch {
+      /* invalid or already taken accelerator — ignore */
+    }
+  }
+  bind(s.hotkeyToggleOverlay, 'toggle-overlay')
+  bind(s.hotkeyAnswerNow, 'answer-now')
+  bind(s.hotkeyScreenshot, 'screenshot')
+}
+
+function setupDisplayMedia(): void {
+  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen'] })
+      if (sources.length > 0) {
+        // On Windows (and macOS 13+) this grants system-audio loopback capture.
+        callback({ video: sources[0], audio: 'loopback' })
+      } else {
+        callback({})
+      }
+    } catch {
+      callback({})
+    }
+  })
+}
+
+function registerIpc(): void {
+  ipcMain.handle(IPC.settingsGet, () => getSettings())
+  ipcMain.handle(IPC.settingsSave, (_event, next: Settings) => {
+    const saved = saveSettings(next)
+    applyContentProtection()
+    registerHotkeys()
+    return saved
+  })
+
+  ipcMain.handle(IPC.profileGet, () => getProfile())
+  ipcMain.handle(IPC.profileSave, (_event, next) => saveProfile(next))
+
+  ipcMain.handle(IPC.sessionsList, () => listSessions())
+  ipcMain.handle(IPC.sessionsGet, (_event, id: string) => getSession(id))
+  ipcMain.handle(IPC.sessionsSave, (_event, record) => saveSession(record))
+  ipcMain.handle(IPC.sessionsRemove, (_event, id: string) => removeSession(id))
+
+  ipcMain.handle(IPC.sttStart, async (_event, opts: SttStartOptions) => {
+    const settings = getSettings()
+    return startStt({ ...opts, language: settings.sttLanguage, model: settings.sttModel })
+  })
+  ipcMain.on(IPC.sttAudio, (_event, source: SttSource, chunk: unknown) => {
+    sendSttAudio(source, chunk)
+  })
+  ipcMain.handle(IPC.sttStop, (_event, source: SttSource) => stopStt(source))
+  ipcMain.handle(IPC.sttStopAll, () => stopAllStt())
+
+  registerLlmIpc()
+  registerCaptureIpc()
+  registerResumeIpc()
+
+  ipcMain.on(IPC.livePublish, (_event, snapshot: LiveSnapshot) => {
+    lastSnapshot = snapshot
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send(IPC.liveSnapshot, snapshot)
+    }
+  })
+  ipcMain.handle(IPC.liveGetSnapshot, () => lastSnapshot ?? EMPTY_SNAPSHOT)
+  ipcMain.on(IPC.liveAction, (event, action: LiveAction) => {
+    if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+      mainWindow.webContents.send(IPC.liveAction, action)
+    }
+  })
+
+  ipcMain.handle(IPC.overlayOpen, () => {
+    showOverlay()
+  })
+  ipcMain.handle(IPC.overlayClose, () => {
+    hideOverlay()
+  })
+  ipcMain.handle(IPC.overlayToggle, () => toggleOverlay())
+  ipcMain.handle(IPC.overlayIsOpen, () => isOverlayOpen())
+  ipcMain.handle(IPC.appVersion, () => app.getVersion())
+}
+
