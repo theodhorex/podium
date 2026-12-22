@@ -449,3 +449,216 @@ export function demoAnswer(question: string, profile: CareerProfile, settings: S
   return out
 }
 
+export function demoGlance(question: string, profile: CareerProfile, settings: Settings): string {
+  const q = question.toLowerCase()
+  const lang = detectQuestionLang(question, settings)
+  const id = lang === 'id'
+  const exp = topExp(profile)
+  const expHl = expHighlights(exp)
+  const project = topProject(profile)
+  const projHl = projHighlights(project)
+  const story = topStory(profile)
+  const expEn = expHl.map(englishCopy).filter(Boolean)
+  const projEn = projHl.map(englishCopy).filter(Boolean)
+  const projectDescEn = project ? englishCopy(project.description) : ''
+  const storyEn = story
+    ? {
+        title: englishCopy(story.title),
+        situation: englishCopy(story.situation),
+        task: englishCopy(story.task),
+        action: englishCopy(story.action),
+        result: englishCopy(story.result)
+      }
+    : null
+  const skills = profile.skills.map(clean).filter(Boolean)
+  const role = clean(settings.targetRole) || (id ? 'posisi ini' : 'this role')
+  let cues: string[]
+
+  if (INTRO_RE.test(q)) {
+    if (id) {
+      cues = [
+        clean(profile.headline) || 'Engineer dengan pengalaman eksekusi langsung',
+        exp && (clean(exp.role) || clean(exp.company))
+          ? `${clean(exp.role) || 'Posisi terakhir'}${clean(exp.company) ? ` di ${clean(exp.company)}` : ''}`
+          : 'Posisi dan cakupan terakhir',
+        expHl[0] ? truncateCue(expHl[0]) : 'Satu pencapaian konkret',
+        skills.length ? joinList(skills, 3, 'id') : 'Kekuatan utama',
+        `Alasan tertarik pada ${role}`
+      ]
+    } else {
+      cues = [
+        clean(profile.headline) || 'Engineer with hands-on delivery experience',
+        exp && (clean(exp.role) || clean(exp.company))
+          ? `${clean(exp.role) || 'Most recent role'}${clean(exp.company) ? ` at ${clean(exp.company)}` : ''}`
+          : 'Most recent role and scope',
+        expEn[0] ? truncateCue(expEn[0]) : 'One concrete achievement',
+        skills.length ? joinList(skills, 3, 'en') : 'Core strengths',
+        `Why ${role}`
+      ]
+    }
+  } else if (WHY_RE.test(q)) {
+    if (id) {
+      cues = [
+        'Kesesuaian dengan pengalaman saya',
+        skills.length ? joinList(skills, 2, 'id') : 'Kekuatan utama',
+        expHl[0] ? truncateCue(expHl[0]) : 'Bukti konkret',
+        'Kepemilikan dan dampak',
+        `Alasan ${role} sekarang`
+      ]
+    } else {
+      cues = [
+        'Fit with my experience',
+        skills.length ? joinList(skills, 2, 'en') : 'Core strengths',
+        expEn[0] ? truncateCue(expEn[0]) : 'Concrete proof point',
+        'Ownership and impact',
+        `Why ${role} now`
+      ]
+    }
+  } else if (BEHAVIORAL_RE.test(q)) {
+    if (story) {
+      const localized = id
+        ? {
+            title: clean(story.title),
+            situation: clean(story.situation),
+            task: clean(story.task),
+            action: clean(story.action),
+            result: clean(story.result)
+          }
+        : storyEn
+      cues = [
+        localized?.title || (id ? 'Situasinya' : 'The situation'),
+        truncateCue(localized?.situation || '') || (id ? 'Konteks dan risikonya' : 'Context and stakes'),
+        truncateCue(localized?.task || '') || (id ? 'Yang saya tangani' : 'What I owned'),
+        truncateCue(localized?.action || '') || (id ? 'Yang saya lakukan' : 'What I did'),
+        truncateCue(localized?.result || '') || (id ? 'Hasilnya' : 'The result')
+      ]
+    } else {
+      cues = id
+        ? [
+            'Gambarkan situasinya singkat',
+            'Apa yang dipertaruhkan',
+            'Cara saya menyelaraskan tim',
+            'Tindakan yang saya ambil',
+            'Hasil dan pelajaran'
+          ]
+        : [
+            'Set the scene briefly',
+            'What was at stake',
+            'How I aligned the team',
+            'Action I took',
+            'Result and lesson'
+          ]
+    }
+  } else if (PROJECT_RE.test(q)) {
+    if (project) {
+      const localizedDesc = id ? project.description : projectDescEn
+      const localizedHl = id ? projHl : projEn
+      cues = [
+        clean(project.name) || (id ? 'Nama proyek' : 'Project name'),
+        truncateCue(localizedDesc) || (id ? 'Fungsinya' : 'What it does'),
+        truncateCue(localizedHl[0] || '') || (id ? 'Kontribusi utama saya' : 'My key contribution'),
+        project.tech.map(clean).filter(Boolean).length
+          ? joinList(project.tech, 3, lang)
+          : id
+            ? 'Stack yang dipakai'
+            : 'Stack used',
+        truncateCue(localizedHl[1] || '') || (id ? 'Hasil dan dampak' : 'Result and impact')
+      ]
+    } else {
+      cues = id
+        ? [
+            'Proyek dan tujuannya',
+            'Peran saya di dalamnya',
+            'Keputusan teknis tersulit',
+            'Stack / pendekatan',
+            'Hasil dan pelajaran'
+          ]
+        : [
+            'Project and goal',
+            'My role on it',
+            'Hardest technical call',
+            'Stack / approach',
+            'Result and what I learned'
+          ]
+    }
+  } else if (STRENGTH_RE.test(q)) {
+    cues = id
+      ? [
+          skills.length
+            ? `Kekuatan: ${joinList(skills, 2, 'id')}`
+            : 'Kekuatan: memperjelas hal yang ambigu',
+          'Bagaimana terlihat sehari-hari',
+          expHl[0] ? truncateCue(expHl[0]) : 'Satu bukti',
+          'Kenapa itu penting di sini'
+        ]
+      : [
+          skills.length ? `Strength: ${joinList(skills, 2, 'en')}` : 'Strength: clarifying ambiguity',
+          'How it shows up day to day',
+          expEn[0] ? truncateCue(expEn[0]) : 'One proof point',
+          'Why it matters here'
+        ]
+  } else if (WEAKNESS_RE.test(q)) {
+    cues = id
+      ? [
+          'Sebutkan kebiasaan nyata yang bisa diperbaiki',
+          'Contoh singkat dampaknya',
+          'Sistem yang saya pakai sekarang',
+          'Bukti bahwa itu berhasil'
+        ]
+      : [
+          'Name a real, fixable habit',
+          'Brief example of the cost',
+          'The system I use now',
+          'Evidence it is working'
+        ]
+  } else if (FUTURE_RE.test(q)) {
+    cues = id
+      ? [
+          'Mendalami keahlian',
+          'Bertanggung jawab atas hasil, bukan sekadar tugas',
+          'Membantu rekan berkembang',
+          `Pertumbuhan di ${role}`
+        ]
+      : ['Deeper craft mastery', 'Own outcomes, not just tasks', 'Help teammates grow', `Growth at ${role}`]
+  } else if (SALARY_RE.test(q)) {
+    cues = id
+      ? ['Tetap fleksibel dulu', 'Tanyakan cakupan lebih dulu', 'Berpegang pada pasar + nilai', 'Yakin bisa selaras']
+      : ['Stay flexible for now', 'Ask about scope first', 'Anchor on market + value', 'Confident we can align']
+  } else if (QUESTIONS_RE.test(q)) {
+    cues = id
+      ? [
+          'Bagaimana keberhasilan diukur dalam 6 bulan?',
+          'Hambatan terbesar saat ini?',
+          'Bagaimana posisi ini membantu mengatasinya?',
+          'Bagaimana tim memberi umpan balik?'
+        ]
+      : [
+          'How is success measured in 6 months?',
+          'Biggest bottleneck right now?',
+          'How does this role unblock it?',
+          'How does the team give feedback?'
+        ]
+  } else {
+    cues = id
+      ? [
+          'Sampaikan inti jawaban dulu',
+          expHl[0] ? truncateCue(expHl[0]) : 'Satu contoh konkret',
+          expHl[1] ? truncateCue(expHl[1]) : 'Apa yang saya lakukan dan kenapa',
+          'Hasil dan pelajaran',
+          'Kaitkan kembali dengan posisi'
+        ]
+      : [
+          'Give the headline first',
+          expEn[0] ? truncateCue(expEn[0]) : 'One concrete example',
+          expEn[1] ? truncateCue(expEn[1]) : 'What I did and why',
+          'Result and takeaway',
+          'Link back to the role'
+        ]
+  }
+
+  return cues
+    .filter(Boolean)
+    .map((cue) => `- ${cue}`)
+    .join('\n')
+}
+
