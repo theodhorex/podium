@@ -23,7 +23,8 @@ import {
   startStreamCapture
 } from './audio'
 import type { CaptureHandle } from './audio'
-import { DEMO_SCRIPT, demoAnswer, demoCoding, demoGlance, detectQuestionLang } from './demo'
+import { demoAnswer, demoCoding, demoGlance, detectQuestionLang, getDemoScript } from './demo'
+import { makeT } from './i18n'
 import { looksLikeQuestion } from './question'
 import { errorText, providerLabel, truncate, uid } from './utils'
 
@@ -370,7 +371,7 @@ function reducer(state: EngineState, action: EngineAction): EngineState {
 }
 
 function describeStatus(state: EngineState): string {
-  if (!state.active) return state.savedAt ? 'Sesi tersimpan' : 'Siaga'
+  if (!state.active) return state.savedAt ? 'Tersimpan' : 'Siaga'
   if (state.demo) return state.demoPlaying ? 'Demo · putar otomatis' : 'Mode demo'
   const iv = state.sttStatus.interviewer
   const cand = state.sttStatus.candidate
@@ -419,7 +420,8 @@ function sessionTitle(state: EngineState, settings: Settings): string {
   const iv = state.lines.find((l) => l.final && l.speaker === 'interviewer')?.text
   if (iv) return truncate(iv, 70)
   const role = settings.targetRole.trim()
-  return role ? `${role} — latihan` : 'Sesi latihan'
+  const t = makeT(settings.uiLanguage)
+  return role ? t('{role} — latihan', { role }) : t('Sesi latihan')
 }
 
 function buildSessionRecord(state: EngineState, settings: Settings, endedAt: number): SessionRecord {
@@ -514,7 +516,11 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
     if (ev.requestId === pending.answerId) {
       if (ev.type === 'delta' && ev.text) dispatch({ type: 'ANSWER_DELTA', text: ev.text })
       else if (ev.type === 'done') dispatch({ type: 'ANSWER_DONE' })
-      else if (ev.type === 'error') dispatch({ type: 'ANSWER_ERROR', message: ev.message || 'Permintaan AI gagal.' })
+      else if (ev.type === 'error')
+        dispatch({
+          type: 'ANSWER_ERROR',
+          message: ev.message || makeT(settingsRef.current.uiLanguage)('Permintaan AI gagal.')
+        })
     } else if (ev.requestId === pending.glanceId) {
       if (ev.type === 'delta' && ev.text) dispatch({ type: 'GLANCE_DELTA', text: ev.text })
       else if (ev.type === 'done') dispatch({ type: 'GLANCE_DONE' })
@@ -594,11 +600,12 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
   const requestAnswer = (rawQuestion: string, options: RequestAnswerOptions): void => {
     const st = stateRef.current
     if (!st.active) return
+    const t = makeT(settingsRef.current.uiLanguage)
     const coding = Boolean(options.coding)
     const question =
-      (rawQuestion || '').trim() || (coding ? 'Selesaikan tugas koding yang tampil di layar.' : '')
+      (rawQuestion || '').trim() || (coding ? t('Selesaikan tugas koding yang tampil di layar.') : '')
     if (!question) {
-      toastErrorRef.current('Belum ada pertanyaan — tunggu pewawancara atau ketik di bawah.')
+      toastErrorRef.current(t('Belum ada pertanyaan — tunggu pewawancara atau ketik di bawah.'))
       return
     }
     cancelPending()
@@ -654,7 +661,7 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
           maxOutputTokens: 1600
         })
         .then((res) => {
-          if (!res.ok) pushStreamError(answerId, res.error || 'Tidak dapat memulai permintaan AI.')
+          if (!res.ok) pushStreamError(answerId, (res.error && t(res.error)) || t('Tidak dapat memulai permintaan AI.'))
         })
         .catch((err) => pushStreamError(answerId, errorText(err)))
     } else {
@@ -669,7 +676,7 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
           maxOutputTokens: 800
         })
         .then((res) => {
-          if (!res.ok) pushStreamError(answerId, res.error || 'Tidak dapat memulai permintaan AI.')
+          if (!res.ok) pushStreamError(answerId, (res.error && t(res.error)) || t('Tidak dapat memulai permintaan AI.'))
         })
         .catch((err) => pushStreamError(answerId, errorText(err)))
     }
@@ -684,7 +691,7 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
         maxOutputTokens: 260
       })
       .then((res) => {
-        if (!res.ok) pushStreamError(glanceId, res.error || 'Tidak dapat memulai permintaan AI.')
+        if (!res.ok) pushStreamError(glanceId, (res.error && t(res.error)) || t('Tidak dapat memulai permintaan AI.'))
       })
       .catch((err) => pushStreamError(glanceId, errorText(err)))
   }
@@ -695,13 +702,15 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
   const runCapture = async (): Promise<void> => {
     const token = ++captureTokenRef.current
     const settings = settingsRef.current
+    const t = makeT(settings.uiLanguage)
     const isStale = (): boolean => token !== captureTokenRef.current || !stateRef.current.active
 
     if (!settings.deepgramApiKey.trim()) {
       dispatch({
         type: 'ERROR',
-        message:
+        message: t(
           'Tambahkan kunci API Deepgram di Pengaturan → Speech-to-text untuk menangkap audio. Anda tetap bisa mengetik pertanyaan di bawah.'
+        )
       })
       return
     }
@@ -723,7 +732,9 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
         language: settings.sttLanguage,
         model: settings.sttModel
       })
-      if (!started.ok) throw new Error(started.error || 'Tidak dapat memulai transkripsi.')
+      if (!started.ok) {
+        throw new Error((started.error && t(started.error)) || t('Tidak dapat memulai transkripsi.'))
+      }
       if (isStale()) {
         stream.getTracks().forEach((t) => t.stop())
         void window.podium.stt.stop('interviewer')
@@ -743,7 +754,10 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
       stream?.getTracks().forEach((t) => t.stop())
       if (isStale()) return
       dispatch({ type: 'CAPTURE_STATE', source: 'interviewer', capturing: false })
-      dispatch({ type: 'ERROR', message: `Audio pewawancara: ${errorText(err)}` })
+      dispatch({
+        type: 'ERROR',
+        message: t('Audio pewawancara: {detail}', { detail: errorText(err) })
+      })
     }
 
     if (isStale() || !stateRef.current.micEnabled) return
@@ -762,7 +776,9 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
         language: settings.sttLanguage,
         model: settings.sttModel
       })
-      if (!started.ok) throw new Error(started.error || 'Tidak dapat memulai transkripsi.')
+      if (!started.ok) {
+        throw new Error((started.error && t(started.error)) || t('Tidak dapat memulai transkripsi.'))
+      }
       if (isStale()) {
         mic.getTracks().forEach((t) => t.stop())
         void window.podium.stt.stop('candidate')
@@ -784,7 +800,10 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
       dispatch({ type: 'CAPTURE_STATE', source: 'candidate', capturing: false })
       dispatch({
         type: 'ERROR',
-        message: `Mikrofon tidak tersedia (${errorText(err)}). Audio pewawancara tetap aktif — Anda bisa mematikan mikrofon di panel audio.`
+        message: t(
+          'Mikrofon tidak tersedia ({detail}). Audio pewawancara tetap aktif — Anda bisa mematikan mikrofon di panel audio.',
+          { detail: errorText(err) }
+        )
       })
     }
   }
@@ -842,7 +861,7 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
   }
 
   const askDemo = (index: number): void => {
-    const item = DEMO_SCRIPT[index]
+    const item = getDemoScript(settingsRef.current.uiLanguage)[index]
     if (!item) return
     if (!stateRef.current.active || !stateRef.current.demo) return
     requestAnswerRef.current(item.question, {
@@ -888,7 +907,10 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
         onSavedRef.current?.()
       }
     } catch (err) {
-      if (final) dispatch({ type: 'ERROR', message: `Gagal menyimpan sesi: ${errorText(err)}` })
+      if (final) {
+        const t = makeT(settingsRef.current.uiLanguage)
+        dispatch({ type: 'ERROR', message: t('Gagal menyimpan sesi: {detail}', { detail: errorText(err) }) })
+      }
     }
   }
   const persistRef = useRef(persist)
@@ -917,7 +939,8 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
       return
     }
     if (!st.demo) return
-    if (st.demoIndex < 0) {
+    const scriptLength = getDemoScript(settingsRef.current.uiLanguage).length
+    if (st.demoIndex < 0 || st.demoIndex + 1 >= scriptLength) {
       dispatch({ type: 'DEMO_PLAYING', playing: true })
       askDemoRef.current(0)
       return
@@ -950,7 +973,8 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
       return
     }
     if (!st.demo) return
-    const next = st.demoIndex < 0 || st.demoIndex + 1 >= DEMO_SCRIPT.length ? 0 : st.demoIndex + 1
+    const scriptLength = getDemoScript(settingsRef.current.uiLanguage).length
+    const next = st.demoIndex < 0 || st.demoIndex + 1 >= scriptLength ? 0 : st.demoIndex + 1
     askDemoRef.current(next)
   }
   const nextDemoQuestionRef = useRef(nextDemoQuestion)
@@ -958,13 +982,16 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
 
   const answerNow = (): void => {
     const st = stateRef.current
+    const t = makeT(settingsRef.current.uiLanguage)
     if (!st.active) {
-      toastErrorRef.current('Mulai sesi terlebih dahulu, lalu minta jawaban.')
+      toastErrorRef.current(t('Mulai sesi terlebih dahulu, lalu minta jawaban.'))
       return
     }
     const q = (st.question || lastInterviewerTextRef.current || '').trim()
     if (!q) {
-      toastErrorRef.current('Belum ada pertanyaan yang terdeteksi — tunggu pewawancara atau ketik di bawah.')
+      toastErrorRef.current(
+        t('Belum ada pertanyaan yang terdeteksi — tunggu pewawancara atau ketik di bawah.')
+      )
       return
     }
     if (st.demo && st.demoPlaying) dispatch({ type: 'DEMO_PLAYING', playing: false })
@@ -995,11 +1022,12 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
   const captureScreen = async (): Promise<void> => {
     if (capturingShotRef.current) return
     capturingShotRef.current = true
+    const t = makeT(settingsRef.current.uiLanguage)
     try {
       if (!stateRef.current.active) beginWithModeRef.current(false)
       const res = await window.podium.capture.screenshot()
       if (!res.ok) {
-        toastErrorRef.current(res.error)
+        toastErrorRef.current(t(res.error))
         return
       }
       const st = stateRef.current
@@ -1010,10 +1038,10 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
       // never shows a stale behavioural question next to a code solution.
       const existing = st.question.trim()
       const reuseQuestion = Boolean(existing) && st.questionCoding
-      const q = reuseQuestion ? existing : 'Selesaikan tugas koding yang tampil di layar.'
+      const q = reuseQuestion ? existing : t('Selesaikan tugas koding yang tampil di layar.')
       const lineText = reuseQuestion
-        ? `Tangkapan layar · ${existing}`
-        : 'Tangkapan layar dibagikan — selesaikan tugas di layar.'
+        ? t('Tangkapan layar · {question}', { question: existing })
+        : t('Tangkapan layar dibagikan — selesaikan tugas di layar.')
       requestAnswerRef.current(q, {
         source: 'screen',
         coding: true,
@@ -1022,7 +1050,7 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
         demoIndex: st.demo ? -1 : undefined
       })
     } catch (err) {
-      toastErrorRef.current(`Tangkap layar gagal: ${errorText(err)}`)
+      toastErrorRef.current(t('Tangkap layar gagal: {detail}', { detail: errorText(err) }))
     } finally {
       capturingShotRef.current = false
     }
@@ -1036,11 +1064,12 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
 
   const refreshDevices = async (warmUp = false): Promise<void> => {
     const devices = await listAudioInputs(warmUp)
+    const t = makeT(settingsRef.current.uiLanguage)
     dispatch({
       type: 'DEVICES',
       devices: devices.map((d, i) => ({
         deviceId: d.deviceId,
-        label: d.label || `Input audio ${i + 1}`
+        label: d.label || t('Input audio {n}', { n: i + 1 })
       }))
     })
   }
@@ -1065,7 +1094,7 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
     if (ev.kind === 'status') {
       dispatch({ type: 'STT_STATUS', source: ev.source, state: ev.state, message: ev.message })
       if (ev.state === 'error' && ev.source === 'interviewer' && ev.message) {
-        dispatch({ type: 'ERROR', message: ev.message })
+        dispatch({ type: 'ERROR', message: makeT(settingsRef.current.uiLanguage)(ev.message) })
       }
       return
     }
@@ -1197,8 +1226,8 @@ export function useLiveSession(opts: UseLiveSessionOptions): LiveSessionApi {
       const st = stateRef.current
       if (!st.active || !st.demo || !st.demoPlaying) return
       const next = st.demoIndex + 1
-      if (next >= DEMO_SCRIPT.length) {
-        dispatch({ type: 'DEMO_PLAYING', playing: false, resetIndex: true })
+      if (next >= getDemoScript(settingsRef.current.uiLanguage).length) {
+        dispatch({ type: 'DEMO_PLAYING', playing: false })
       } else {
         askDemoRef.current(next)
       }

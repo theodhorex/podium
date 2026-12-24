@@ -3,25 +3,37 @@ import type { FormEvent, KeyboardEvent, ReactElement } from 'react'
 import type { CareerProfile, Settings, SttSource } from '../../../shared/types'
 import { GlanceCues } from '../components/GlanceCues'
 import { RichText } from '../components/RichText'
-import { Segmented, Toggle } from '../components/ui'
-import { DEMO_SCRIPT } from '../lib/demo'
+import {
+  Button,
+  Chip,
+  Eyebrow,
+  IconButton,
+  PageHeader,
+  Segmented,
+  Stat,
+  StatStrip,
+  Toggle,
+  inputClass,
+  linkButtonClass
+} from '../components/ui'
+import { getDemoScript } from '../lib/demo'
 import {
   AlertIcon,
   ArrowRightIcon,
+  CaptureIcon,
   CheckIcon,
   CopyIcon,
   EyeIcon,
   EyeOffIcon,
-  LogoMark,
-  MonitorIcon,
   PauseIcon,
   PlayIcon,
   RefreshIcon,
-  SparklesIcon,
   StopIcon,
   XIcon
 } from '../lib/icons'
+import { localeCode, useI18n } from '../lib/i18n'
 import type { Page, ShowToast } from '../lib/nav'
+import { getProfileChecks, profileScore } from '../lib/profileScore'
 import type { EngineState, LiveSessionApi } from '../lib/useLiveSession'
 import {
   copyText,
@@ -80,6 +92,31 @@ function sourceDescription(state: EngineState, source: SttSource): string {
   return 'Mentranskripsi langsung dengan Deepgram.'
 }
 
+function greetingFor(hour: number): string {
+  if (hour >= 4 && hour < 11) return 'Selamat pagi'
+  if (hour >= 11 && hour < 15) return 'Selamat siang'
+  if (hour >= 15 && hour < 18) return 'Selamat sore'
+  return 'Selamat malam'
+}
+
+function todayLabel(now: Date, lang: 'id' | 'en'): string {
+  try {
+    return new Intl.DateTimeFormat(localeCode(lang), {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric'
+    }).format(now)
+  } catch {
+    return ''
+  }
+}
+
+function firstName(name: string): string {
+  const trimmed = name.trim()
+  return trimmed ? trimmed.split(/\s+/)[0] : ''
+}
+
 export default function LivePage(props: LivePageProps): ReactElement {
   const {
     session,
@@ -93,6 +130,8 @@ export default function LivePage(props: LivePageProps): ReactElement {
     onToast
   } = props
   const { state, snapshot } = session
+  const { lang, t } = useI18n()
+  const demoScript = getDemoScript(lang)
   const [typed, setTyped] = useState('')
   const [copied, setCopied] = useState(false)
   const transcriptEndRef = useRef<HTMLDivElement | null>(null)
@@ -105,6 +144,9 @@ export default function LivePage(props: LivePageProps): ReactElement {
   const streaming = answer.status === 'streaming'
   const glanceStreaming = answer.glanceStatus === 'streaming'
   const showDemoCard = active ? state.demo : demoEffective
+  const profileChecks = getProfileChecks(profile)
+  const completedChecks = profileChecks.filter((check) => check.ok).length
+  const score = profileScore(profile)
   const profileFilled = Boolean(
     profile.name.trim() ||
       profile.summary.trim() ||
@@ -112,6 +154,10 @@ export default function LivePage(props: LivePageProps): ReactElement {
       profile.resumeText.trim()
   )
   const displayAnswer = (showGlance ? answer.glanceText : answer.text).trim()
+  const now = new Date()
+  const name = firstName(profile.name)
+  const greetingWord = t(greetingFor(now.getHours()))
+  const dateLabel = todayLabel(now, lang)
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ block: 'nearest' })
@@ -148,178 +194,233 @@ export default function LivePage(props: LivePageProps): ReactElement {
     const ok = await copyText(showGlance ? answer.glanceText : answer.text)
     if (ok) {
       setCopied(true)
-      onToast('Tersalin ke papan klip', 'success')
+      onToast(t('Tersalin ke papan klip'), 'success')
     } else {
-      onToast('Gagal menyalin ke papan klip', 'error')
+      onToast(t('Gagal menyalin ke papan klip'), 'error')
     }
   }
 
+  const streamingChip = (
+    <Chip tone="accent">
+      <span className="h-1.5 w-1.5 animate-pulse rounded-[1px] bg-current" /> {t('Menulis…')}
+    </Chip>
+  )
+  const readyChip = (
+    <Chip tone="ok">
+      <CheckIcon size={11} /> {t('Siap')}
+    </Chip>
+  )
+
   return (
-    <div className="page live-page">
-      <div className="page-head">
-        <div className="page-head-copy">
-          <div className="eyebrow">Copilot langsung</div>
-          <h1 className="display">Kendalikan percakapan.</h1>
-          <p className="lede">
-            {demoEffective
-              ? 'Mode demo: pertanyaan wawancara skrip mengalirkan jawaban realistis yang dibangun dari profil karier Anda — tanpa kunci API atau login CLI.'
-              : `Mode langsung: ${providerLabel(settings)} menyusun jawaban sementara Deepgram mentranskripsi ruangan.`}
-          </p>
-        </div>
-        <div className="page-actions">
-          <button type="button" className="btn btn-ghost" onClick={onToggleOverlay}>
-            {overlayOpen ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
-            {overlayOpen ? 'Sembunyikan overlay' : 'Buka overlay'}
-          </button>
-          {active ? (
-            <button type="button" className="btn btn-danger" onClick={() => session.stop()}>
-              <StopIcon size={13} /> Akhiri sesi
-            </button>
+    <div className="flex h-full animate-page-in flex-col gap-5 overflow-y-auto px-7 pt-6 pb-8 xl:px-8">
+      <PageHeader
+        eyebrow={dateLabel ? t('{date} · Copilot langsung', { date: dateLabel }) : t('Copilot langsung')}
+        title={
+          name ? (
+            <>
+              {greetingWord}, <em>{name}</em>.
+            </>
           ) : (
-            <button type="button" className="btn btn-primary btn-lg" onClick={onStart}>
-              <PlayIcon size={15} /> {demoEffective ? 'Mulai sesi demo' : 'Mulai sesi'}
-            </button>
-          )}
-        </div>
-      </div>
+            `${greetingWord}.`
+          )
+        }
+        lede={
+          demoEffective
+            ? t('Mode demo: pertanyaan wawancara skrip mengalirkan jawaban realistis yang dibangun dari profil karier Anda — tanpa kunci API atau login CLI.')
+            : t('Mode langsung: {provider} menyusun jawaban sementara Deepgram mentranskripsi ruangan.', { provider: providerLabel(settings, lang) })
+        }
+        actions={
+          <>
+            <Button variant="ghost" onClick={onToggleOverlay}>
+              {overlayOpen ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
+              {overlayOpen ? t('Sembunyikan overlay') : t('Buka overlay')}
+            </Button>
+            {active ? (
+              <Button variant="danger" size="lg" onClick={() => session.stop()}>
+                <StopIcon size={13} /> {t('Akhiri sesi')}
+              </Button>
+            ) : (
+              <Button variant="primary" size="lg" onClick={onStart}>
+                <PlayIcon size={15} /> {demoEffective ? t('Mulai sesi demo') : t('Mulai sesi')}
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      <StatStrip>
+        <Stat
+          index="01"
+          label={t('Durasi sesi')}
+          value={<span className="tabular-nums">{formatClock(state.elapsedSec)}</span>}
+          meta={active ? (state.demo ? t('Sesi demo berjalan') : t('Sesi langsung berjalan')) : t('Target latihan 15 menit')}
+        />
+        <Stat
+          index="02"
+          label={t('Pertanyaan dijawab')}
+          value={state.qa.length}
+          meta={
+            active && state.demo
+              ? t('Skrip demo {current}/{total}', {
+                  current: Math.max(0, state.demoIndex + 1),
+                  total: demoScript.length
+                })
+              : state.qa.length > 0
+                ? t('Tersimpan di sesi ini')
+                : t('Belum ada pertanyaan')
+          }
+        />
+        <Stat
+          index="03"
+          label={t('Kesiapan profil')}
+          value={`${score}%`}
+          meta={t('{done} dari {total} bagian lengkap', {
+            done: completedChecks,
+            total: profileChecks.length
+          })}
+        />
+      </StatStrip>
 
       {state.error ? (
-        <div className="banner banner-error" role="alert">
-          <AlertIcon size={17} />
-          <div className="banner-text">{state.error}</div>
-          <button
-            type="button"
-            className="btn btn-soft btn-sm"
-            onClick={() => onNavigate('settings')}
-          >
-            Buka pengaturan
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm"
-            onClick={() => session.clearError()}
-            aria-label="Tutup pesan"
-          >
+        <div
+          className="flex flex-wrap items-center gap-3 rounded-[14px] border border-danger/30 bg-danger/10 px-4 py-3 text-xs text-[#ffc9bf]"
+          role="alert"
+        >
+          <AlertIcon size={17} className="text-danger" />
+          <div className="min-w-0 flex-1 font-medium">{t(state.error)}</div>
+          <Button variant="soft" size="sm" onClick={() => onNavigate('settings')}>
+            {t('Buka pengaturan')}
+          </Button>
+          <IconButton size="sm" onClick={() => session.clearError()} aria-label={t('Tutup pesan')}>
             <XIcon size={14} />
-          </button>
+          </IconButton>
         </div>
       ) : null}
 
-      <div className="live-grid">
-        <section className="card stage" aria-label="Panggung jawaban langsung">
-          <div className="stage-bar">
-            <div className="stage-status">
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(290px,330px)]">
+        <section
+          className="min-w-0 overflow-hidden rounded-[18px] border border-line bg-ink-800/60 shadow-card"
+          aria-label={t('Panggung jawaban langsung')}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-6 py-3.5">
+            <div className="flex min-w-0 items-center gap-2.5 text-xs font-medium text-paper-2">
               <span
                 className={cx(
-                  'live-dot',
-                  active ? (state.demo ? 'demo' : 'live') : 'idle',
-                  snapshot.listening && 'pulse'
+                  'h-2 w-2 flex-none rounded-[2px]',
+                  active
+                    ? state.demo
+                      ? 'bg-steel'
+                      : 'animate-pulse-dot bg-accent'
+                    : 'bg-faint',
+                  snapshot.listening && 'ring-4 ring-accent/15'
                 )}
               />
-              <span className="stage-status-text">{snapshot.statusText}</span>
+              <span className="truncate">{t(snapshot.statusText)}</span>
             </div>
-            <div className="stage-controls">
-              <span className="timer" title="Durasi sesi">
+            <div className="flex items-center gap-2.5">
+              <span
+                className="rounded-[6px] border border-line bg-ink-950/60 px-2.5 py-1 font-mono text-[11px] tabular-nums text-paper-2"
+                title={t('Durasi sesi')}
+              >
                 {formatClock(state.elapsedSec)}
               </span>
               <Segmented
                 options={[
-                  { value: 'full', label: 'Lengkap' },
-                  { value: 'glance', label: 'Kilasan' }
+                  { value: 'full', label: t('Lengkap') },
+                  { value: 'glance', label: t('Kilasan') }
                 ]}
                 value={state.mode}
                 onChange={(mode) => session.setMode(mode)}
-                ariaLabel="Mode jawaban"
+                ariaLabel={t('Mode jawaban')}
                 size="sm"
               />
             </div>
           </div>
 
-          <div className="question-block">
-            <div className="question-label">
-              <span className="eyebrow">Pertanyaan</span>
-              {state.questionCoding ? <span className="chip chip-coral">Koding</span> : null}
+          <div className="px-6 pt-5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Eyebrow>{t('Pertanyaan')}</Eyebrow>
+              {state.questionCoding ? <Chip tone="accent">{t('Koding')}</Chip> : null}
               {active && state.demo && state.demoIndex >= 0 ? (
-                <span className="chip">
-                  Demo {state.demoIndex + 1} / {DEMO_SCRIPT.length}
-                </span>
+                <Chip>
+                  {t('Demo {current} / {total}', {
+                    current: state.demoIndex + 1,
+                    total: demoScript.length
+                  })}
+                </Chip>
               ) : null}
             </div>
             {state.question ? (
-              <div className="question-text">{state.question}</div>
+              <div className="display-title mt-2.5 max-w-[780px] text-[28px] leading-[1.12] text-paper">
+                {state.question}
+              </div>
             ) : (
-              <div className="question-text placeholder">
+              <div className="mt-2.5 text-[13.5px] leading-relaxed text-faint">
                 {active
                   ? state.demo
-                    ? 'Pertanyaan demo berikutnya akan segera muncul — atau ketik pertanyaan Anda sendiri di bawah.'
-                    : 'Mendengarkan pertanyaan pewawancara…'
-                  : 'Mulai sesi untuk melihat setiap pertanyaan di sini begitu ditanyakan.'}
+                    ? t('Pertanyaan demo berikutnya akan segera muncul — atau ketik pertanyaan Anda sendiri di bawah.')
+                    : t('Mendengarkan pertanyaan pewawancara…')
+                  : t('Mulai sesi untuk melihat setiap pertanyaan di sini begitu ditanyakan.')}
               </div>
             )}
           </div>
 
-          <div className="answer-head">
-            <div className="answer-head-left">
-              <span className="eyebrow">
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 px-6">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Eyebrow>
                 {showGlance
-                  ? 'Poin kilasan'
+                  ? t('Poin kilasan')
                   : state.questionCoding
-                    ? 'Solusi'
-                    : 'Jawaban yang disarankan'}
-              </span>
-              {showGlance ? (
-                glanceStreaming ? (
-                  <span className="status-pill streaming">
-                    <i /> Menulis…
-                  </span>
-                ) : answer.glanceStatus === 'done' && answer.glanceText ? (
-                  <span className="status-pill done">
-                    <CheckIcon size={12} /> Siap
-                  </span>
-                ) : null
-              ) : streaming ? (
-                <span className="status-pill streaming">
-                  <i /> Menulis…
-                </span>
-              ) : answer.status === 'done' && answer.text ? (
-                <span className="status-pill done">
-                  <CheckIcon size={12} /> Siap
-                </span>
-              ) : null}
+                    ? t('Solusi')
+                    : t('Jawaban yang disarankan')}
+              </Eyebrow>
+              {showGlance
+                ? glanceStreaming
+                  ? streamingChip
+                  : answer.glanceStatus === 'done' && answer.glanceText
+                    ? readyChip
+                    : null
+                : streaming
+                  ? streamingChip
+                  : answer.status === 'done' && answer.text
+                    ? readyChip
+                    : null}
             </div>
-            <div className="answer-head-actions">
-              <button
-                type="button"
-                className="btn btn-soft btn-sm"
+            <div className="flex items-center gap-2">
+              <Button
+                variant="soft"
+                size="sm"
                 onClick={() => session.answerNow()}
                 disabled={!active}
-                title={`Buat ulang jawaban (${formatHotkey(settings.hotkeyAnswerNow, window.podium.platform)})`}
+                title={t('Buat ulang jawaban ({hotkey})', {
+                  hotkey: formatHotkey(settings.hotkeyAnswerNow, window.podium.platform)
+                })}
               >
-                <RefreshIcon size={14} /> Jawab sekarang
-              </button>
-              <button
-                type="button"
-                className="btn btn-soft btn-sm"
+                <RefreshIcon size={14} /> {t('Jawab sekarang')}
+              </Button>
+              <Button
+                variant="soft"
+                size="sm"
                 onClick={() => void copyAnswer()}
                 disabled={!displayAnswer}
               >
-                {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />} {copied ? 'Tersalin' : 'Salin'}
-              </button>
+                {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}{' '}
+                {copied ? t('Tersalin') : t('Salin')}
+              </Button>
             </div>
           </div>
 
-          <div className={cx('answer-body', showGlance && 'glance-mode')}>
+          <div className="min-h-[300px] px-6 py-5">
             {!active && !answer.text && !answer.glanceText ? (
-              <div className="answer-empty">
-                <div className="answer-empty-icon">
-                  <SparklesIcon size={22} />
-                </div>
-                <div>
-                  <div className="answer-empty-title">Jawaban muncul di sini, dialirkan langsung.</div>
-                  <p>
+              <div className="flex min-h-[260px] items-center">
+                <div className="max-w-[560px] border-l-2 border-accent pl-5">
+                  <div className="display-title text-[29px] leading-[1.06] text-paper">
+                    {t('Jawaban muncul di sini, dialirkan langsung.')}
+                  </div>
+                  <p className="mt-2.5 text-[12.5px] leading-relaxed text-muted">
                     {demoEffective
-                      ? 'Tekan “Mulai sesi demo” untuk melihat lima pertanyaan wawancara skrip diputar dengan jawaban lengkap dan poin kilasan. Anda juga bisa mengetik pertanyaan apa pun di bawah.'
-                      : 'Pertanyaan dideteksi dari ucapan pewawancara dan dijawab dalam hitungan detik. Anda juga bisa mengetik pertanyaan atau menangkap layar.'}
+                      ? t('Tekan “Mulai sesi demo” untuk melihat lima pertanyaan wawancara skrip diputar dengan jawaban lengkap dan poin kilasan. Anda juga bisa mengetik pertanyaan apa pun di bawah.')
+                      : t('Pertanyaan dideteksi dari ucapan pewawancara dan dijawab dalam hitungan detik. Anda juga bisa mengetik pertanyaan atau menangkap layar.')}
                   </p>
                 </div>
               </div>
@@ -330,125 +431,147 @@ export default function LivePage(props: LivePageProps): ReactElement {
                   streaming={glanceStreaming}
                   emptyLabel={
                     active && !glanceStreaming
-                      ? 'Poin kilasan tidak tersedia untuk jawaban ini — beralih ke Lengkap.'
-                      : 'Poin kilasan akan muncul di sini.'
+                      ? t('Poin kilasan tidak tersedia untuk jawaban ini — beralih ke Lengkap.')
+                      : t('Poin kilasan akan muncul di sini.')
                   }
                 />
                 {answer.glanceStatus === 'error' && !answer.glanceText ? (
-                  <div className="inline-note">
-                    Poin kilasan tidak dapat dibuat untuk jawaban ini. Beralih ke Lengkap atau coba
-                    “Jawab sekarang”.
+                  <div className="mt-3 rounded-[12px] border border-warn/25 bg-warn/10 px-3.5 py-2.5 text-xs leading-relaxed text-[#f2d7a3]">
+                    {t('Poin kilasan tidak dapat dibuat untuk jawaban ini. Beralih ke Lengkap atau coba “Jawab sekarang”.')}
                   </div>
                 ) : null}
               </>
             ) : (
               <>
                 {answer.text ? <RichText text={answer.text} /> : null}
-                {streaming && answer.text ? <span className="stream-caret" /> : null}
+                {streaming && answer.text ? (
+                  <span className="mt-2 inline-block h-4 w-1.5 animate-caret-blink bg-accent align-middle" />
+                ) : null}
                 {streaming && !answer.text ? (
-                  <div className="thinking-row">
-                    <span className="thinking-dots">
-                      <i />
-                      <i />
-                      <i />
+                  <div className="flex items-center gap-3 text-[12.5px] text-muted">
+                    <span className="flex items-end gap-1">
+                      <i className="h-1.5 w-1.5 animate-bounce-dot rounded-[1px] bg-accent" />
+                      <i
+                        className="h-1.5 w-1.5 animate-bounce-dot rounded-[1px] bg-accent"
+                        style={{ animationDelay: '120ms' }}
+                      />
+                      <i
+                        className="h-1.5 w-1.5 animate-bounce-dot rounded-[1px] bg-accent"
+                        style={{ animationDelay: '240ms' }}
+                      />
                     </span>
-                    Membaca pertanyaan dan menyusun jawaban Anda…
+                    {t('Membaca pertanyaan dan menyusun jawaban Anda…')}
                   </div>
                 ) : null}
                 {answer.status === 'error' ? (
-                  <div className="answer-error">
-                    <div className="answer-error-title">
-                      <AlertIcon size={16} /> Tidak dapat menyelesaikan jawaban ini
+                  <div className="rounded-[14px] border border-danger/30 bg-danger/10 p-4">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-[#ffc9bf]">
+                      <AlertIcon size={16} /> {t('Tidak dapat menyelesaikan jawaban ini')}
                     </div>
-                    <p>{answer.error}</p>
-                    <div className="answer-error-actions">
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => session.answerNow()}
-                      >
-                        <RefreshIcon size={14} /> Coba lagi
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-soft btn-sm"
-                        onClick={() => onNavigate('settings')}
-                      >
-                        Periksa pengaturan
-                      </button>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[#ffc9bf]/80">
+                      {t(answer.error ?? 'Permintaan AI gagal.')}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button variant="primary" size="sm" onClick={() => session.answerNow()}>
+                        <RefreshIcon size={14} /> {t('Coba lagi')}
+                      </Button>
+                      <Button variant="soft" size="sm" onClick={() => onNavigate('settings')}>
+                        {t('Periksa pengaturan')}
+                      </Button>
                     </div>
                   </div>
                 ) : null}
                 {!streaming && !answer.text && answer.status !== 'error' && active ? (
-                  <div className="empty-inline">Belum ada jawaban untuk pertanyaan ini.</div>
+                  <div className="text-xs text-faint">{t('Belum ada jawaban untuk pertanyaan ini.')}</div>
                 ) : null}
               </>
             )}
           </div>
 
-          <form className="composer" onSubmit={onSubmit}>
+          <form
+            className="mx-6 flex items-end gap-2 rounded-[14px] border border-line bg-ink-950/70 p-2 pl-4 transition focus-within:border-accent/45 focus-within:ring-2 focus-within:ring-accent/10"
+            onSubmit={onSubmit}
+          >
             <textarea
               ref={inputRef}
-              className="composer-input"
               rows={1}
+              className="max-h-32 min-h-9 flex-1 resize-none bg-transparent py-1.5 text-[13px] leading-relaxed text-paper placeholder:text-faint focus:outline-none"
               value={typed}
               onChange={(e) => setTyped(e.target.value)}
               onKeyDown={onComposerKey}
-              placeholder="Ketik pertanyaan atau tempel perintah koding…"
-              aria-label="Ketik pertanyaan"
+              placeholder={t('Ketik pertanyaan atau tempel perintah koding…')}
+              aria-label={t('Ketik pertanyaan')}
             />
-            <div className="composer-actions">
-              <button
-                type="button"
-                className="icon-btn"
-                title={`Tangkap layar dan selesaikan (${formatHotkey(settings.hotkeyScreenshot, window.podium.platform)})`}
-                aria-label="Tangkap layar dan selesaikan"
+            <div className="flex items-center gap-1.5">
+              <IconButton
+                size="sm"
+                title={t('Tangkap layar dan selesaikan ({hotkey})', {
+                  hotkey: formatHotkey(settings.hotkeyScreenshot, window.podium.platform)
+                })}
+                aria-label={t('Tangkap layar dan selesaikan')}
                 onClick={() => void session.captureScreen()}
               >
-                <MonitorIcon size={17} />
-              </button>
-              <button type="submit" className="btn btn-primary btn-sm" disabled={!typed.trim()}>
-                <SparklesIcon size={14} /> Jawab
-              </button>
+                <CaptureIcon size={16} />
+              </IconButton>
+              <Button type="submit" variant="primary" size="sm" disabled={!typed.trim()}>
+                {t('Jawab')} <ArrowRightIcon size={14} />
+              </Button>
             </div>
           </form>
-          <div className="composer-hint">
-            <span>Enter untuk kirim · Shift+Enter untuk baris baru</span>
-            <span>Berfungsi di mode demo dan langsung.</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-6 pt-2.5 pb-5 text-[11px] text-faint">
+            <span>{t('Enter untuk kirim · Shift+Enter untuk baris baru')}</span>
+            <span>{t('Berfungsi di mode demo dan langsung.')}</span>
           </div>
         </section>
 
-        <aside className="rail" aria-label="Detail sesi">
-          <section className="card rail-card transcript-card">
-            <div className="rail-head">
-              <span className="eyebrow">Transkrip</span>
+        <aside className="flex min-w-0 flex-col gap-4" aria-label={t('Detail sesi')}>
+          <section className="flex flex-col gap-3 rounded-[18px] border border-line bg-ink-800/60 p-5">
+            <div className="flex items-center justify-between gap-2">
+              <Eyebrow>{t('Transkrip')}</Eyebrow>
               {state.lines.length > 0 ? (
-                <span className="count-chip">{state.lines.filter((l) => l.final).length}</span>
+                <Chip>{state.lines.filter((l) => l.final).length}</Chip>
               ) : null}
             </div>
-            <div className="transcript-list">
+            <div className="flex max-h-[248px] flex-col gap-2.5 overflow-y-auto pr-1">
               {state.lines.length === 0 ? (
-                <div className="rail-empty">
+                <div className="text-xs leading-relaxed text-faint">
                   {active
                     ? state.demo
-                      ? 'Pertanyaan demo ditranskripsi di sini saat ditanyakan.'
-                      : 'Mentranskripsi… ucapan pewawancara dan kandidat akan muncul di sini.'
-                    : 'Transkrip langsung muncul di sini selama sesi.'}
+                      ? t('Pertanyaan demo ditranskripsi di sini saat ditanyakan.')
+                      : t('Mentranskripsi… ucapan pewawancara dan kandidat akan muncul di sini.')
+                    : t('Transkrip langsung muncul di sini selama sesi.')}
                 </div>
               ) : (
                 state.lines.map((line) => (
                   <div
                     key={line.id}
-                    className={cx('tline', `speaker-${line.speaker}`, !line.final && 'interim')}
-                  >
-                    <span className="tline-tag">
-                      {line.speaker === 'interviewer'
-                        ? 'Pewawancara'
+                    className={cx(
+                      'flex flex-col gap-0.5 border-l-2 py-0.5 pl-3',
+                      line.speaker === 'interviewer'
+                        ? 'border-accent/50'
                         : line.speaker === 'candidate'
-                          ? 'Anda'
-                          : 'Catatan'}
+                          ? 'border-ok/50'
+                          : 'border-line-strong',
+                      !line.final && 'opacity-55'
+                    )}
+                  >
+                    <span
+                      className={cx(
+                        'font-mono text-[9px] font-medium tracking-[0.1em] uppercase',
+                        line.speaker === 'interviewer'
+                          ? 'text-accent-strong'
+                          : line.speaker === 'candidate'
+                            ? 'text-ok'
+                            : 'text-muted'
+                      )}
+                    >
+                      {line.speaker === 'interviewer'
+                        ? t('Pewawancara')
+                        : line.speaker === 'candidate'
+                          ? t('Anda')
+                          : t('Catatan')}
                     </span>
-                    <span className="tline-text">{line.text}</span>
+                    <span className="text-[12.5px] leading-relaxed text-paper-2">{line.text}</span>
                   </div>
                 ))
               )}
@@ -457,129 +580,145 @@ export default function LivePage(props: LivePageProps): ReactElement {
           </section>
 
           {showDemoCard ? (
-            <section className="card rail-card">
-              <div className="rail-head">
-                <span className="eyebrow">Skrip demo</span>
-                <span className="count-chip">
-                  {Math.max(0, state.demoIndex + 1)}/{DEMO_SCRIPT.length}
-                </span>
+            <section className="flex flex-col gap-3 rounded-[18px] border border-line bg-ink-800/60 p-5">
+              <div className="flex items-center justify-between gap-2">
+                <Eyebrow>{t('Skrip demo')}</Eyebrow>
+                <Chip>
+                  {Math.max(0, state.demoIndex + 1)}/{demoScript.length}
+                </Chip>
               </div>
-              <div className="demo-list">
-                {DEMO_SCRIPT.map((item, index) => (
+              <div className="flex flex-col gap-1">
+                {demoScript.map((item, index) => (
                   <div
                     key={item.question}
                     className={cx(
-                      'demo-item',
-                      active && index === state.demoIndex && 'current',
-                      active && index < state.demoIndex && 'done'
+                      'flex items-start gap-2.5 rounded-[10px] border px-2.5 py-2 text-xs transition',
+                      active && index === state.demoIndex
+                        ? 'border-accent/30 bg-accent/[0.07]'
+                        : active && index < state.demoIndex
+                          ? 'border-transparent opacity-55'
+                          : 'border-transparent'
                     )}
                   >
-                    <span className="demo-num">
+                    <span className="mt-px inline-grid h-5 min-w-5 flex-none place-items-center font-mono text-[9.5px] text-muted">
                       {active && index < state.demoIndex ? (
-                        <CheckIcon size={12} />
+                        <CheckIcon size={12} className="text-ok" />
                       ) : (
                         String(index + 1).padStart(2, '0')
                       )}
                     </span>
-                    <span className="demo-q">{item.question}</span>
-                    {item.coding ? <span className="chip chip-coral">Kode</span> : null}
+                    <span className="flex-1 leading-snug text-paper-2">{item.question}</span>
+                    {item.coding ? <Chip tone="accent">{t('Kode')}</Chip> : null}
                   </div>
                 ))}
               </div>
-              <div className="rail-actions">
-                <button
-                  type="button"
-                  className="btn btn-soft btn-sm"
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="soft"
+                  size="sm"
                   onClick={() => (active && state.demoPlaying ? session.stopDemo() : session.playDemo())}
                 >
                   {active && state.demoPlaying ? (
                     <>
-                      <PauseIcon size={13} /> Jeda
+                      <PauseIcon size={13} /> {t('Jeda')}
                     </>
                   ) : (
                     <>
-                      <PlayIcon size={13} /> {active && state.demo ? 'Putar demo' : 'Mulai demo'}
+                      <PlayIcon size={13} /> {active && state.demo ? t('Putar demo') : t('Mulai demo')}
                     </>
                   )}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-soft btn-sm"
-                  onClick={() => session.nextDemoQuestion()}
-                >
-                  <ArrowRightIcon size={14} /> Pertanyaan berikutnya
-                </button>
+                </Button>
+                <Button variant="soft" size="sm" onClick={() => session.nextDemoQuestion()}>
+                  <ArrowRightIcon size={14} /> {t('Pertanyaan berikutnya')}
+                </Button>
               </div>
-              <div className="profile-snippet">
-                <span className={cx('src-dot', profileFilled ? 'ok' : 'off')} />
-                <span className="profile-snippet-text">
+              <div className="flex items-center gap-2 rounded-[10px] border border-line bg-ink-950/40 px-3 py-2.5">
+                <span
+                  className={cx(
+                    'h-1.5 w-1.5 flex-none rounded-[1px]',
+                    profileFilled ? 'bg-ok' : 'bg-faint'
+                  )}
+                />
+                <span className="min-w-0 flex-1 text-[11px] leading-snug text-muted">
                   {profileFilled
-                    ? `Disesuaikan dengan ${profile.name || 'profil Anda'}${profile.headline ? ` · ${profile.headline}` : ''}`
-                    : 'Belum ada profil — jawaban memakai contoh umum.'}
+                    ? t('Disesuaikan dengan {name}{headline}', {
+                        name: profile.name || t('profil Anda'),
+                        headline: profile.headline ? ` · ${profile.headline}` : ''
+                      })
+                    : t('Belum ada profil — jawaban memakai contoh umum.')}
                 </span>
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => onNavigate('profile')}
-                >
-                  {profileFilled ? 'Ubah' : 'Tambah profil'}
+                <button type="button" className={linkButtonClass} onClick={() => onNavigate('profile')}>
+                  {profileFilled ? t('Ubah') : t('Tambah profil')}
                 </button>
               </div>
-              <p className="rail-note">
+              <p className="text-[11.5px] leading-relaxed text-faint">
                 {demoEffective
                   ? llmReady
-                    ? `Mode demo aktif di Pengaturan, tetapi ${providerLabel(settings)} sudah siap. Matikan Mode demo untuk menjawab dengan penyedia AI Anda.`
-                    : 'Jawaban disimulasikan dari profil karier Anda. Siapkan penyedia AI (OpenCode gratis, atau Gemini/GPT lewat CLI laptop/kunci API) di Pengaturan dan matikan Mode demo untuk audio wawancara nyata.'
-                  : 'Kontrol demo tersedia selama Mode demo aktif.'}
+                    ? t('Mode demo aktif di Pengaturan, tetapi {provider} sudah siap. Matikan Mode demo untuk menjawab dengan penyedia AI Anda.', { provider: providerLabel(settings, lang) })
+                    : t('Jawaban disimulasikan dari profil karier Anda. Siapkan penyedia AI (OpenCode gratis, atau Gemini/GPT lewat CLI laptop/kunci API) di Pengaturan dan matikan Mode demo untuk audio wawancara nyata.')
+                  : t('Kontrol demo tersedia selama Mode demo aktif.')}
               </p>
               {demoEffective ? (
-                <button type="button" className="link-btn" onClick={() => onNavigate('settings')}>
-                  Pengaturan AI & transkripsi <ArrowRightIcon size={13} />
+                <button type="button" className={linkButtonClass} onClick={() => onNavigate('settings')}>
+                  {t('Pengaturan AI & transkripsi')} <ArrowRightIcon size={13} />
                 </button>
               ) : null}
             </section>
           ) : (
-            <section className="card rail-card">
-              <div className="rail-head">
-                <span className="eyebrow">Sumber audio</span>
-                <button
-                  type="button"
-                  className="icon-btn icon-btn-sm"
+            <section className="flex flex-col gap-3 rounded-[18px] border border-line bg-ink-800/60 p-5">
+              <div className="flex items-center justify-between gap-2">
+                <Eyebrow>{t('Sumber audio')}</Eyebrow>
+                <IconButton
+                  size="sm"
                   onClick={() => void session.refreshDevices(true)}
-                  title="Muat ulang perangkat audio"
-                  aria-label="Muat ulang perangkat audio"
+                  title={t('Muat ulang perangkat audio')}
+                  aria-label={t('Muat ulang perangkat audio')}
                 >
                   <RefreshIcon size={14} />
-                </button>
+                </IconButton>
               </div>
-              <div className="segmented segmented-sm audio-kind" role="tablist" aria-label="Jenis input">
+              <div
+                className="grid grid-cols-2 gap-1 rounded-[10px] border border-line bg-ink-950/60 p-1"
+                role="tablist"
+                aria-label={t('Jenis input')}
+              >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={state.inputKind === 'system'}
-                  className={cx('segment', state.inputKind === 'system' && 'active')}
+                  className={cx(
+                    'h-7 rounded-[7px] text-[11px] font-semibold transition',
+                    state.inputKind === 'system'
+                      ? 'bg-accent text-accent-ink'
+                      : 'text-muted hover:bg-white/[0.05] hover:text-paper'
+                  )}
                   onClick={() => session.setInputKind('system')}
                 >
-                  Audio sistem
+                  {t('Audio sistem')}
                 </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={state.inputKind === 'device'}
-                  className={cx('segment', state.inputKind === 'device' && 'active')}
+                  className={cx(
+                    'h-7 rounded-[7px] text-[11px] font-semibold transition',
+                    state.inputKind === 'device'
+                      ? 'bg-accent text-accent-ink'
+                      : 'text-muted hover:bg-white/[0.05] hover:text-paper'
+                  )}
                   onClick={() => session.setInputKind('device')}
                 >
-                  Perangkat input
+                  {t('Perangkat input')}
                 </button>
               </div>
               {state.inputKind === 'device' ? (
                 <select
-                  className="input select"
+                  className={inputClass}
                   value={state.deviceId}
                   onChange={(e) => session.setDeviceId(e.target.value)}
-                  aria-label="Perangkat input"
+                  aria-label={t('Perangkat input')}
                 >
-                  <option value="">Input bawaan sistem</option>
+                  <option value="">{t('Input bawaan sistem')}</option>
                   {state.devices.map((device) => (
                     <option key={device.deviceId} value={device.deviceId}>
                       {truncate(device.label, 48)}
@@ -587,66 +726,79 @@ export default function LivePage(props: LivePageProps): ReactElement {
                   ))}
                 </select>
               ) : null}
-              <div className="source-list">
-                <div className="source-row">
+              <div className="flex flex-col gap-3">
+                <div className="flex items-start gap-2.5">
                   <span
                     className={cx(
-                      'src-dot',
+                      'mt-1.5 h-2 w-2 flex-none rounded-[2px]',
                       state.capturing.interviewer
                         ? state.sttStatus.interviewer.state === 'error'
-                          ? 'err'
-                          : 'ok'
-                        : 'off'
+                          ? 'bg-danger'
+                          : 'bg-ok'
+                        : 'bg-faint'
                     )}
                   />
-                  <div className="source-copy">
-                    <div className="source-name">Audio pewawancara</div>
-                    <div className="source-desc">{sourceDescription(state, 'interviewer')}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-paper">{t('Audio pewawancara')}</div>
+                    <div className="mt-0.5 text-[11px] leading-snug text-faint">
+                      {t(sourceDescription(state, 'interviewer'))}
+                    </div>
                   </div>
                 </div>
-                <div className="source-row">
+                <div className="flex items-start gap-2.5">
                   <span
                     className={cx(
-                      'src-dot',
+                      'mt-1.5 h-2 w-2 flex-none rounded-[2px]',
                       state.capturing.candidate
                         ? state.sttStatus.candidate.state === 'error'
-                          ? 'err'
-                          : 'ok'
-                        : 'off'
+                          ? 'bg-danger'
+                          : 'bg-ok'
+                        : 'bg-faint'
                     )}
                   />
-                  <div className="source-copy">
-                    <div className="source-name">Mikrofon Anda</div>
-                    <div className="source-desc">{sourceDescription(state, 'candidate')}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-paper">{t('Mikrofon Anda')}</div>
+                    <div className="mt-0.5 text-[11px] leading-snug text-faint">
+                      {t(sourceDescription(state, 'candidate'))}
+                    </div>
                   </div>
                   <Toggle
                     checked={state.micEnabled}
                     onChange={(next) => session.setMicEnabled(next)}
-                    label="Tangkap mikrofon saya"
+                    label={t('Tangkap mikrofon saya')}
                   />
                 </div>
               </div>
-              <p className="rail-note">{platformHint(window.podium.platform, state.inputKind)}</p>
+              <p className="text-[11.5px] leading-relaxed text-faint">
+                {t(platformHint(window.podium.platform, state.inputKind))}
+              </p>
             </section>
           )}
 
           {state.qa.length > 0 ? (
-            <section className="card rail-card">
-              <div className="rail-head">
-                <span className="eyebrow">Sesi ini</span>
-                <span className="count-chip">{state.qa.length}</span>
+            <section className="flex flex-col gap-3 rounded-[18px] border border-line bg-ink-800/60 p-5">
+              <div className="flex items-center justify-between gap-2">
+                <Eyebrow>{t('Sesi ini')}</Eyebrow>
+                <Chip>{state.qa.length}</Chip>
               </div>
-              <div className="qa-list">
+              <div className="flex flex-col gap-1.5">
                 {state.qa.map((qa) => (
                   <button
                     key={qa.id}
                     type="button"
-                    className={cx('qa-item', state.current?.id === qa.id && 'active')}
+                    className={cx(
+                      'w-full rounded-[10px] border px-3 py-2.5 text-left transition',
+                      state.current?.id === qa.id
+                        ? 'border-accent/30 bg-accent/[0.07]'
+                        : 'border-line bg-white/[0.02] hover:bg-white/[0.04]'
+                    )}
                     onClick={() => session.selectAnswer(qa.id)}
                   >
-                    <span className="qa-q">{truncate(qa.question, 72)}</span>
-                    <span className="qa-meta">
-                      {qa.coding ? 'Koding' : 'Jawaban'} · {SOURCE_LABEL[qa.source] || qa.source}
+                    <span className="line-clamp-2 text-xs leading-snug font-medium text-paper-2">
+                      {truncate(qa.question, 72)}
+                    </span>
+                    <span className="mt-1 block font-mono text-[9.5px] tracking-wide text-faint uppercase">
+                      {qa.coding ? t('Koding') : t('Jawaban')} · {t(SOURCE_LABEL[qa.source] || qa.source)}
                     </span>
                   </button>
                 ))}
@@ -654,22 +806,27 @@ export default function LivePage(props: LivePageProps): ReactElement {
             </section>
           ) : null}
 
-          <section className="card rail-card shortcuts">
-            <div className="rail-head">
-              <span className="eyebrow">Pintasan</span>
-              <LogoMark size={14} className="muted-icon" />
-            </div>
-            <div className="shortcut-row">
-              <span>Tampilkan/sembunyikan overlay</span>
-              <kbd>{formatHotkey(settings.hotkeyToggleOverlay, window.podium.platform)}</kbd>
-            </div>
-            <div className="shortcut-row">
-              <span>Jawab sekarang</span>
-              <kbd>{formatHotkey(settings.hotkeyAnswerNow, window.podium.platform)}</kbd>
-            </div>
-            <div className="shortcut-row">
-              <span>Tangkap layar</span>
-              <kbd>{formatHotkey(settings.hotkeyScreenshot, window.podium.platform)}</kbd>
+          <section className="flex flex-col gap-3 rounded-[18px] border border-line bg-ink-800/60 p-5">
+            <Eyebrow>{t('Pintasan')}</Eyebrow>
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-3 text-xs text-muted">
+                <span>{t('Tampilkan/sembunyikan overlay')}</span>
+                <kbd className="rounded-[6px] border border-line bg-ink-950/70 px-2 py-1 font-mono text-[10px] text-paper-2">
+                  {formatHotkey(settings.hotkeyToggleOverlay, window.podium.platform)}
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between gap-3 text-xs text-muted">
+                <span>{t('Jawab sekarang')}</span>
+                <kbd className="rounded-[6px] border border-line bg-ink-950/70 px-2 py-1 font-mono text-[10px] text-paper-2">
+                  {formatHotkey(settings.hotkeyAnswerNow, window.podium.platform)}
+                </kbd>
+              </div>
+              <div className="flex items-center justify-between gap-3 text-xs text-muted">
+                <span>{t('Tangkap layar')}</span>
+                <kbd className="rounded-[6px] border border-line bg-ink-950/70 px-2 py-1 font-mono text-[10px] text-paper-2">
+                  {formatHotkey(settings.hotkeyScreenshot, window.podium.platform)}
+                </kbd>
+              </div>
             </div>
           </section>
         </aside>

@@ -16,6 +16,18 @@ export const DEMO_SCRIPT: DemoScriptItem[] = [
   { question: 'Bagaimana Anda merancang rate limiter untuk sebuah API?', coding: true }
 ]
 
+export const EN_DEMO_SCRIPT: DemoScriptItem[] = [
+  { question: 'Tell me about yourself.' },
+  { question: 'Tell me about a project you are proud of.' },
+  { question: 'Tell me about a time you disagreed with a teammate. How did you handle it?' },
+  { question: 'Why are you interested in this position?' },
+  { question: 'How would you design a rate limiter for an API?', coding: true }
+]
+
+export function getDemoScript(lang: 'id' | 'en'): DemoScriptItem[] {
+  return lang === 'en' ? EN_DEMO_SCRIPT : DEMO_SCRIPT
+}
+
 const ID_MARKERS =
   /\b(yang|dan|di|ke|dari|untuk|apa|apakah|bagaimana|gimana|kenapa|mengapa|ceritakan|jelaskan|sebutkan|saya|aku|anda|kamu|kalian|kami|kita|tidak|nggak|gak|bisa|dengan|atau|ini|itu|adalah|saat|ketika|pernah|proyek|posisi|peran|pekerjaan|perusahaan|kekuatan|kelemahan|kelebihan|kekurangan|tentang|sebagai|dalam|pada|akan|sudah|belum|mau|ingin|tolong|buat|buatkan|tulis|tuliskan|rancang|merancang|desain|menurut|kalau|jika|bagi|oleh|tersebut|diri|banggakan|bangga|tertarik|alasan|gaji|kompensasi|lima|tahun|masa|depan|rekan|tim|menangani|menyelesaikan|pengalaman|latar|belakang|contoh|bedanya|perbedaan|cara|kerja|kapan|siapa|mana|berapa|boleh|dapat)\b/gi
 
@@ -474,7 +486,89 @@ export function demoGlance(question: string, profile: CareerProfile, settings: S
   const role = clean(settings.targetRole) || (id ? 'posisi ini' : 'this role')
   let cues: string[]
 
-  if (INTRO_RE.test(q)) {
+  if (CODING_RE.test(q)) {
+    if (/\b(rate limit|rate-limit|rate limiter|throttl|pembatas laju)\b/.test(q)) {
+      cues = id
+        ? [
+            'Token bucket per kunci API',
+            'Isi ulang dengan laju tetap, batasi burst',
+            'Tolak dengan 429 dan Retry-After',
+            'Simpan bucket di Redis agar atomik',
+            'Waktu O(1) per permintaan, ruang O(keys)'
+          ]
+        : [
+            'Token bucket per API key',
+            'Refill at a fixed rate, cap the burst',
+            'Reject with 429 and Retry-After',
+            'Keep buckets in Redis for atomic limits',
+            'O(1) time per request, O(keys) space'
+          ]
+    } else if (/\b(lru|cache)\b/.test(q)) {
+      cues = id
+        ? [
+            'Hash map + doubly linked list',
+            'Lookup O(1), perbarui recency O(1)',
+            'Pindahkan entri ke depan saat dibaca',
+            'Buang entri paling lama saat penuh',
+            'Waktu O(1) untuk get dan put'
+          ]
+        : [
+            'Hash map + doubly linked list',
+            'O(1) lookup, O(1) recency update',
+            'Move entries to front on read',
+            'Evict the least recently used on write',
+            'O(1) time for both get and put'
+          ]
+    } else if (/\b(two sum|pair.*target|complement)\b|dua angka|dua bilangan|pasangan.*target|komplemen/.test(q)) {
+      cues = id
+        ? [
+            'Satu kali pindai dengan hash map',
+            'Simpan indeks setiap angka yang terlihat',
+            'Cari komplemen target - angka',
+            'Kembalikan kedua indeks saat cocok',
+            'Waktu O(n), ruang O(n)'
+          ]
+        : [
+            'Single pass with a hash map',
+            'Store the index of each seen number',
+            'Look up the complement target - number',
+            'Return both indices when it matches',
+            'O(n) time, O(n) space'
+          ]
+    } else if (/\b(debounce|throttle|javascript|\bjs\b)\b/.test(q)) {
+      cues = id
+        ? [
+            'Simpan id timer di dalam closure',
+            'Hapus timer sebelumnya di setiap panggilan',
+            'Jadwalkan ulang dengan argumen terbaru',
+            'Pertahankan konteks this saat dipanggil',
+            'Waktu O(1) per panggilan, satu timer'
+          ]
+        : [
+            'Keep the timer id inside a closure',
+            'Clear the previous timer on every call',
+            'Reschedule with the latest arguments',
+            'Preserve this context when invoking',
+            'O(1) time per call, one pending timer'
+          ]
+    } else {
+      cues = id
+        ? [
+            'Klarifikasi input, output, dan batasan',
+            'Pilih struktur data yang tepat',
+            'Jelaskan inti algoritma langkah demi langkah',
+            'Sebutkan kompleksitas waktu dan ruang',
+            'Tangani kasus tepi dan input kosong'
+          ]
+        : [
+            'Clarify inputs, outputs, and constraints',
+            'Choose the right data structure',
+            'Walk through the core algorithm step by step',
+            'State time and space complexity',
+            'Cover edge cases and empty inputs'
+          ]
+    }
+  } else if (INTRO_RE.test(q)) {
     if (id) {
       cues = [
         clean(profile.headline) || 'Engineer dengan pengalaman eksekusi langsung',
