@@ -2,7 +2,7 @@
 
 **A private interview copilot for the desktop.** Podium listens to an interview, streams suggested answers and glance cues, solves coding tasks from a screenshot, and keeps the career profile and session history on your own machine.
 
-The interface is in Indonesian. Questions can be in any language, typed or transcribed. With answer language set to **Otomatis**, live AI answers follow the interviewer's language; **Indonesia** and **Inggris** force one in settings. Demo mode scripts answers only in Indonesian and English — other question languages fall back to Indonesian.
+The interface defaults to Indonesian and can be switched to English under **Pengaturan → Bahasa antarmuka**; the change applies immediately and is saved on this device. Questions can be in any language, typed or transcribed. With answer language set to **Otomatis**, live AI answers follow the interviewer's language; **Indonesia** and **Inggris** force one in settings. Demo mode scripts answers only in Indonesian and English — other question languages fall back to Indonesian.
 
 ## Run it
 
@@ -42,6 +42,8 @@ To go live:
 - **Floating overlay.** Always-on-top window with **Lengkap** and **Kilasan** modes and adjustable background opacity.
 - **Coding from a screenshot.** Capture the screen and get a solution with the approach and complexity.
 - **Career profile.** Import a resume (PDF, DOCX, TXT, MD) or edit it by hand: contact details, links, skills, experience, projects, education, leadership, awards, STAR stories and raw resume text.
+- **GitHub projects.** In **Profil → Proyek → Impor dari GitHub**, load a user's repositories with an optional token, then choose which repos become projects. Descriptions are prefilled from the repository description or topics — not the README — and stay freely editable. Manual projects remain available.
+- **Interface language.** Indonesian by default, with English available in **Pengaturan → Bahasa antarmuka**. It is separate from **Bahasa jawaban**.
 - **History.** Search, copy or delete saved transcripts and answers.
 - **Global shortcuts.** Toggle the overlay, answer now or capture the screen from any application.
 
@@ -63,6 +65,7 @@ screen capture ─────────────────────�
 
 - **Question detection.** Local heuristics on transcripts and typed questions, with acknowledgement filtering and **Jawab sekarang** for an answer on demand.
 - **Providers.** API modes stream SSE in the main process; CLI modes stream JSON from `agy`, `codex` or `opencode` inside isolated temporary directories that are removed after each request.
+- **GitHub.** Repository metadata is fetched in the main process from the GitHub REST API in pages, using the saved username and optional token. Only repository metadata (description and topics) prefills a project; README files are not fetched.
 - **Screenshots.** Captured with `desktopCapturer`. API modes send the image inline; CLI modes write it to the request's temporary directory and pass the path.
 - **Overlay.** A separate always-on-top Electron window. **Sembunyikan Podium dari berbagi layar** asks the OS to exclude it from capture; see Limits.
 - **Persistence.** Settings, profile, resume text and history are JSON files under `<userData>/data` (or `PODIUM_DATA_DIR`), written atomically with mode `0600` on POSIX.
@@ -93,10 +96,13 @@ The default profile is seeded with the project owner's real resume data — cont
 
 Resume files up to 15 MB are parsed on the machine (PDF, DOCX, TXT, MD); the original file is not stored, only its extracted text (capped at 60,000 characters on import). **Isi profil otomatis dengan AI** extracts fields from that text using the active provider and model.
 
+Projects can also be pulled from GitHub under **Proyek → Impor dari GitHub**. Enter a GitHub username and, optionally, a personal access token for private repositories and a higher rate limit (the token needs `repo` scope for private repos and is stored only in the local settings JSON). Load the repositories, search or filter them (forks and archived repos), and add the ones worth showing. Each added project gets its description prefilled from the repository description or topics — the README is never fetched or used — and the description, tech stack and highlights remain fully editable. Removing an imported project from the repo list or deleting its card works like any manual project; manual projects can still be added and edited directly.
+
 ## Language
 
+- **Bahasa antarmuka** (interface language) in **Pengaturan → Mode & perilaku:** **Indonesia** (default) or **English**. It localizes menus, labels, messages and the overlay immediately, and persists in settings. It does not change the answer language.
 - **Question language:** any. A question ending in `?` with at least two words (or CJK text) is detected in any script; keyword lists add Indonesian, English and common interview phrasing in Spanish, French, German, Portuguese, Italian, Dutch, Russian, Arabic, Hindi, Turkish, Vietnamese, Tagalog, Chinese, Japanese and Korean. Acknowledgements are ignored; **Jawab sekarang** answers the current or last detected question on demand.
-- **Answer language** in **Pengaturan → Mode & perilaku:** **Otomatis** (default; follows the question, Indonesian if unclear), **Inggris**, or **Indonesia**.
+- **Bahasa jawaban** (answer language) in **Pengaturan → Mode & perilaku:** **Otomatis** (default; follows the question, Indonesian if unclear), **Inggris**, or **Indonesia**.
 - **Interview language** in **Pengaturan → Speech-to-text:** **Multi** (default), **Indonesia**, or **Inggris**. A change applies when the next session starts.
 
 ## Shortcuts
@@ -114,6 +120,7 @@ Resume files up to 15 MB are parsed on the machine (PDF, DOCX, TXT, MD); the ori
 - Settings, profile, resume text and history are local JSON files under `<userData>/data` (override with `PODIUM_DATA_DIR`) with owner-only permissions.
 - Audio is streamed to Deepgram only while a live session runs and is not recorded to disk.
 - Questions, profile context and screenshots go only to the provider or local CLI you chose. There is no Podium account, telemetry or cloud sync.
+- GitHub repository lookups send the username and optional token to GitHub's API from the main process. Only repository metadata is read; README contents are not fetched. The token is stored only in the local settings JSON and is cleared by emptying the field.
 - CLI providers run in temporary directories removed after each request. Temporary screenshots exist only for CLI calls; API calls send the image inline.
 - **Sembunyikan Podium dari berbagi layar** asks the OS to exclude Podium windows from screen sharing. It works on Windows and macOS; some Linux compositors ignore it.
 
@@ -124,6 +131,7 @@ Resume files up to 15 MB are parsed on the machine (PDF, DOCX, TXT, MD); the ori
 - **CLI modes rely on existing logins** (`opencode`, `agy`, `codex`). Free OpenCode models can be busy; Gemini and GPT API keys bill your account.
 - **Keys are stored in a local JSON file** with owner-only permissions, not in the OS keychain.
 - **Hiding from screen sharing is best effort** and depends on the OS and compositor.
+- **GitHub access is rate-limited by GitHub.** A username alone reads public repositories within GitHub's unauthenticated limit; a personal access token raises the limit and unlocks private repositories. Only GitHub metadata is available — Podium does not read repository files or READMEs.
 - **No installer is checked in.** `npm run dist` builds DMG, NSIS or AppImage locally when platform tooling is available.
 - **The seeded profile contains real contact details** from `src/shared/defaultProfile.ts`; edit it before sharing the app or screenshots.
 
@@ -137,7 +145,7 @@ src/
   shared/     types, model catalogue, default profile, IPC channels, prompts
 ```
 
-Electron 45, electron-vite 6, React 19, TypeScript 5.9 and Vite 8; plain CSS with no Tailwind and no external fonts or CDN assets. Main-process SSE covers Gemini and OpenAI-compatible APIs; `agy`, `codex` and `opencode` stream JSON. Deepgram runs over WebSocket (`ws`); `pdf-parse` and `mammoth` parse resumes.
+Electron 45, electron-vite 6, React 19, TypeScript 5.9, Vite 8 and Tailwind CSS v4. Fonts are bundled locally under `src/renderer/src/assets/fonts/` — Instrument Serif, Instrument Sans and DM Mono, each with its OFL license file — with no external CDN or network font requests at runtime. Main-process SSE covers Gemini and OpenAI-compatible APIs; `agy`, `codex` and `opencode` stream JSON. Deepgram runs over WebSocket (`ws`); `pdf-parse` and `mammoth` parse resumes.
 
 ## License
 
