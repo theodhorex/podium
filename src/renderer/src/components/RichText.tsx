@@ -11,12 +11,19 @@ function renderInline(text: string, prefix: string): ReactNode[] {
     const token = match[0]
     if (token.startsWith('`')) {
       nodes.push(
-        <code key={`${prefix}-ic-${i++}`} className="inline-code">
+        <code
+          key={`${prefix}-ic-${i++}`}
+          className="rounded-[4px] border border-line bg-white/[0.045] px-1.5 py-0.5 font-mono text-[0.86em] text-accent-strong"
+        >
           {token.slice(1, -1)}
         </code>
       )
     } else {
-      nodes.push(<strong key={`${prefix}-b-${i++}`}>{token.slice(2, -2)}</strong>)
+      nodes.push(
+        <strong key={`${prefix}-b-${i++}`} className="font-semibold text-paper">
+          {token.slice(2, -2)}
+        </strong>
+      )
     }
     last = match.index + token.length
   }
@@ -44,7 +51,7 @@ export function RichText({ text }: { text: string }): ReactElement | null {
     if (!paragraph.length) return
     const k = key++
     blocks.push(
-      <p key={`p-${k}`} className="rt-p">
+      <p key={`p-${k}`} className="m-0">
         {renderInline(paragraph.join(' '), `p${k}`)}
       </p>
     )
@@ -54,15 +61,17 @@ export function RichText({ text }: { text: string }): ReactElement | null {
     if (!listItems.length) return
     const k = key++
     const items = listItems.map((item, idx) => (
-      <li key={`li-${k}-${idx}`}>{renderInline(item, `li${k}-${idx}`)}</li>
+      <li key={`li-${k}-${idx}`} className="pl-0.5">
+        {renderInline(item, `li${k}-${idx}`)}
+      </li>
     ))
     blocks.push(
       listOrdered ? (
-        <ol key={`list-${k}`} className="rt-list">
+        <ol key={`list-${k}`} className="m-0 flex list-decimal flex-col gap-1.5 pl-5 marker:font-mono marker:text-[11px] marker:text-accent">
           {items}
         </ol>
       ) : (
-        <ul key={`list-${k}`} className="rt-list">
+        <ul key={`list-${k}`} className="m-0 flex list-disc flex-col gap-1.5 pl-5 marker:text-accent">
           {items}
         </ul>
       )
@@ -72,7 +81,11 @@ export function RichText({ text }: { text: string }): ReactElement | null {
   const flushCode = (): void => {
     const k = key++
     blocks.push(
-      <pre key={`code-${k}`} className="code-block" data-lang={codeLang}>
+      <pre
+        key={`code-${k}`}
+        className="m-0 overflow-x-auto rounded-[12px] border border-line bg-ink-950 p-4 font-mono text-[12px] leading-relaxed text-paper-2"
+        data-lang={codeLang}
+      >
         <code>{codeLines.join('\n')}</code>
       </pre>
     )
@@ -115,7 +128,10 @@ export function RichText({ text }: { text: string }): ReactElement | null {
       flushParagraph()
       flushList()
       blocks.push(
-        <div key={`label-${key++}`} className="rt-label">
+        <div
+          key={`label-${key++}`}
+          className="mt-1 font-mono text-[10px] font-medium tracking-[0.13em] text-accent-strong uppercase"
+        >
           {trimmed.replace(/:$/, '')}
         </div>
       )
@@ -143,5 +159,5 @@ export function RichText({ text }: { text: string }): ReactElement | null {
   flushParagraph()
   flushList()
 
-  return <div className="rich-text">{blocks}</div>
+  return <div className="flex flex-col gap-2.5 text-[13.5px] leading-[1.7] text-paper-2">{blocks}</div>
 }

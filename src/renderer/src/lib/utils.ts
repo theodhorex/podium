@@ -6,8 +6,10 @@ import {
   OPENCODE_MODELS,
   modelShortLabel
 } from '../../../shared/models'
-import type { AiProvider, LlmProviderStatus, Settings } from '../../../shared/types'
+import type { ModelOption } from '../../../shared/models'
+import type { AiProvider, LlmProviderStatus, Settings, UiLanguage } from '../../../shared/types'
 import { DEFAULT_SETTINGS } from '../../../shared/types'
+import { localeCode, translate } from './i18n'
 
 export function uid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -23,32 +25,47 @@ export function formatClock(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
 }
 
-export function formatDate(ts: number): string {
+export function formatNumber(n: number, lang: UiLanguage = 'id'): string {
   try {
-    return new Intl.DateTimeFormat('id-ID', { month: 'short', day: 'numeric', year: 'numeric' }).format(
-      new Date(ts)
-    )
+    return new Intl.NumberFormat(localeCode(lang)).format(n)
+  } catch {
+    return String(n)
+  }
+}
+
+export function formatDate(ts: number, lang: UiLanguage = 'id'): string {
+  if (!Number.isFinite(ts)) return ''
+  try {
+    return new Intl.DateTimeFormat(localeCode(lang), {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    }).format(new Date(ts))
   } catch {
     return new Date(ts).toLocaleDateString()
   }
 }
 
-export function formatDateTime(ts: number): string {
+export function formatDateTime(ts: number, lang: UiLanguage = 'id'): string {
+  if (!Number.isFinite(ts)) return ''
   try {
-    const time = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' }).format(
-      new Date(ts)
-    )
-    return `${formatDate(ts)} · ${time}`
+    const time = new Intl.DateTimeFormat(localeCode(lang), {
+      hour: '2-digit',
+      minute: '2-digit'
+    }).format(new Date(ts))
+    return `${formatDate(ts, lang)} · ${time}`
   } catch {
     return new Date(ts).toLocaleString()
   }
 }
 
-export function formatDuration(sec: number): string {
+export function formatDuration(sec: number, lang: UiLanguage = 'id'): string {
   const s = Math.max(0, Math.round(sec))
-  if (s < 60) return `${s} dtk`
+  const en = lang === 'en'
+  if (s < 60) return en ? `${s}s` : `${s} dtk`
   const m = Math.floor(s / 60)
   const r = s % 60
+  if (en) return r ? `${m}m ${r}s` : `${m}m`
   return r ? `${m} mnt ${r} dtk` : `${m} mnt`
 }
 
@@ -90,43 +107,43 @@ export function providerDisplayName(provider: AiProvider): string {
   return 'OpenCode'
 }
 
-export function providerLabel(settings: Settings): string {
+function localizedModelShort(
+  options: ModelOption[],
+  id: string,
+  fallbackId: string,
+  lang: UiLanguage
+): string {
+  const fallback = modelShortLabel(options, fallbackId)
+  return translate(lang, modelShortLabel(options, id, fallback))
+}
+
+export function providerLabel(settings: Settings, lang: UiLanguage = 'id'): string {
   if (settings.provider === 'gemini') {
     const viaApi = settings.geminiApiKey.trim().length > 0
     const short = viaApi
-      ? modelShortLabel(
-          GEMINI_API_MODELS,
-          settings.geminiModel,
-          modelShortLabel(GEMINI_API_MODELS, DEFAULT_SETTINGS.geminiModel)
-        )
-      : modelShortLabel(
+      ? localizedModelShort(GEMINI_API_MODELS, settings.geminiModel, DEFAULT_SETTINGS.geminiModel, lang)
+      : localizedModelShort(
           GEMINI_CLI_MODELS,
           settings.geminiCliModel,
-          modelShortLabel(GEMINI_CLI_MODELS, DEFAULT_SETTINGS.geminiCliModel)
+          DEFAULT_SETTINGS.geminiCliModel,
+          lang
         )
     return `Gemini · ${truncate(short, 28)}`
   }
   if (settings.provider === 'openai') {
     const viaApi = settings.openaiApiKey.trim().length > 0
     const short = viaApi
-      ? modelShortLabel(
-          GPT_API_MODELS,
-          settings.openaiModel,
-          modelShortLabel(GPT_API_MODELS, DEFAULT_SETTINGS.openaiModel)
-        )
-      : modelShortLabel(
+      ? localizedModelShort(GPT_API_MODELS, settings.openaiModel, DEFAULT_SETTINGS.openaiModel, lang)
+      : localizedModelShort(
           GPT_CLI_MODELS,
           settings.openaiCliModel,
-          modelShortLabel(GPT_CLI_MODELS, DEFAULT_SETTINGS.openaiCliModel)
+          DEFAULT_SETTINGS.openaiCliModel,
+          lang
         )
     return `GPT · ${truncate(short, 28)}`
   }
   return `OpenCode · ${truncate(
-    modelShortLabel(
-      OPENCODE_MODELS,
-      settings.opencodeModel,
-      modelShortLabel(OPENCODE_MODELS, DEFAULT_SETTINGS.opencodeModel)
-    ),
+    localizedModelShort(OPENCODE_MODELS, settings.opencodeModel, DEFAULT_SETTINGS.opencodeModel, lang),
     28
   )}`
 }
@@ -184,4 +201,14 @@ export function splitLines(text: string): string[] {
     .split(/\n/)
     .map((s) => s.replace(/^\s*[-*•]\s*/, '').trim())
     .filter(Boolean)
+}
+
+export function initials(name: string, fallback = 'P'): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  if (parts.length === 0) return fallback
+  const letters = parts
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? '')
+    .join('')
+  return letters || fallback
 }
