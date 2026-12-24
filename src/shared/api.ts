@@ -1,5 +1,7 @@
 import type {
   CareerProfile,
+  GithubReposRequest,
+  GithubReposResult,
   HotkeyAction,
   LiveAction,
   LiveSnapshot,
@@ -63,6 +65,9 @@ export interface PodiumApi {
     isOpen(): Promise<boolean>
     onVisibility(cb: (open: boolean) => void): () => void
   }
+  github: {
+    listRepos(input: GithubReposRequest): Promise<GithubReposResult>
+  }
   capture: {
     screenshot(): Promise<CaptureResult>
   }
@@ -102,6 +107,7 @@ export const IPC = {
   overlayToggle: 'overlay:toggle',
   overlayIsOpen: 'overlay:is-open',
   overlayVisibility: 'overlay:visibility',
+  githubListRepos: 'github:list-repos',
   captureScreenshot: 'capture:screenshot',
   hotkeyEvent: 'hotkey:event',
   appVersion: 'app:version'

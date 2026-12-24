@@ -20,7 +20,43 @@ export interface ProjectItem {
   description: string
   tech: string[]
   highlights: string[]
+  /** Present when the project was imported from GitHub (still fully editable). */
+  source?: 'manual' | 'github'
+  repoUrl?: string
+  repoFullName?: string
+  language?: string
+  stars?: number
 }
+
+export interface GithubRepo {
+  id: number
+  name: string
+  fullName: string
+  description: string
+  htmlUrl: string
+  homepage: string
+  language: string
+  topics: string[]
+  stars: number
+  forks: number
+  fork: boolean
+  archived: boolean
+  private: boolean
+  updatedAt: string
+  pushedAt: string
+}
+
+export interface GithubReposRequest {
+  username?: string
+  token?: string
+  includeForks?: boolean
+}
+
+export type GithubErrorCode = 'auth' | 'not-found' | 'rate-limit' | 'network' | 'unknown'
+
+export type GithubReposResult =
+  | { ok: true; repos: GithubRepo[]; login?: string }
+  | { ok: false; error: string; code: GithubErrorCode }
 
 export interface StoryItem {
   title: string
@@ -70,6 +106,7 @@ export interface CareerProfile {
 export type AiProvider = 'gemini' | 'openai' | 'opencode'
 export type SttLanguage = 'en' | 'id' | 'multi'
 export type AnswerLanguage = 'auto' | 'en' | 'id'
+export type UiLanguage = 'id' | 'en'
 export type AnswerMode = 'full' | 'glance'
 
 export interface Settings {
@@ -90,6 +127,9 @@ export interface Settings {
   demoMode: boolean
   autoAnswer: boolean
   answerLanguage: AnswerLanguage
+  uiLanguage: UiLanguage
+  githubUsername: string
+  githubToken: string
   hideFromCapture: boolean
   overlayOpacity: number
   hotkeyToggleOverlay: string
@@ -117,6 +157,9 @@ export const DEFAULT_SETTINGS: Settings = {
   demoMode: true,
   autoAnswer: true,
   answerLanguage: 'auto',
+  uiLanguage: 'id',
+  githubUsername: '',
+  githubToken: '',
   hideFromCapture: true,
   overlayOpacity: 0.96,
   hotkeyToggleOverlay: 'CommandOrControl+Shift+O',

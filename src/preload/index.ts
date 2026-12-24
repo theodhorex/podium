@@ -60,6 +60,9 @@ const api: PodiumApi = {
     sendAction: (action: LiveAction) => ipcRenderer.send(IPC.liveAction, action),
     onAction: (cb: (action: LiveAction) => void) => on<[LiveAction]>(IPC.liveAction, cb)
   },
+  github: {
+    listRepos: (input) => ipcRenderer.invoke(IPC.githubListRepos, input)
+  },
   overlay: {
     open: () => ipcRenderer.invoke(IPC.overlayOpen),
     close: () => ipcRenderer.invoke(IPC.overlayClose),

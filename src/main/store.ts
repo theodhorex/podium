@@ -108,14 +108,22 @@ function normalizeProfile(base: CareerProfile, input: unknown): CareerProfile {
         )
       : base.experiences,
     projects: Array.isArray(raw.projects)
-      ? objectArray(raw.projects).map(
-          (item): ProjectItem => ({
+      ? objectArray(raw.projects).map((item): ProjectItem => {
+          const project: ProjectItem = {
             name: str(item.name),
             description: str(item.description),
             tech: strArray(item.tech),
             highlights: strArray(item.highlights)
-          })
-        )
+          }
+          if (item.source === 'github' || item.source === 'manual') project.source = item.source
+          if (str(item.repoUrl)) project.repoUrl = str(item.repoUrl)
+          if (str(item.repoFullName)) project.repoFullName = str(item.repoFullName)
+          if (str(item.language)) project.language = str(item.language)
+          if (typeof item.stars === 'number' && Number.isFinite(item.stars)) {
+            project.stars = Math.max(0, Math.round(item.stars))
+          }
+          return project
+        })
       : base.projects,
     stories: Array.isArray(raw.stories)
       ? objectArray(raw.stories).map(
@@ -174,6 +182,9 @@ function normalizeSettings(input: Partial<Settings>): Settings {
     ? merged.sttLanguage
     : 'multi'
   merged.answerLanguage = ['auto', 'en', 'id'].includes(merged.answerLanguage) ? merged.answerLanguage : 'auto'
+  merged.uiLanguage = ['id', 'en'].includes(merged.uiLanguage) ? merged.uiLanguage : 'id'
+  merged.githubUsername = str(merged.githubUsername).trim()
+  merged.githubToken = str(merged.githubToken).trim()
   merged.demoMode = Boolean(merged.demoMode)
   merged.autoAnswer = Boolean(merged.autoAnswer)
   merged.hideFromCapture = Boolean(merged.hideFromCapture)

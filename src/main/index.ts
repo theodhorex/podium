@@ -11,6 +11,7 @@ import type {
 } from '../shared/types'
 import { EMPTY_SNAPSHOT } from '../shared/types'
 import { registerCaptureIpc } from './capture'
+import { registerGithubIpc } from './github'
 import { abortAllLlm, registerLlmIpc } from './llm'
 import { registerResumeIpc } from './resume'
 import { sendSttAudio, setSttEmitter, startStt, stopAllStt, stopStt } from './stt/deepgram'
@@ -176,14 +177,14 @@ function createMainWindow(): void {
     minWidth: 1040,
     minHeight: 700,
     show: false,
-    backgroundColor: '#0b0d0c',
+    backgroundColor: '#100f0c',
     title: 'Podium',
     titleBarStyle: 'hidden',
     ...(process.platform !== 'darwin'
       ? {
           titleBarOverlay: {
-            color: '#0b0d0c',
-            symbolColor: '#aab6ad',
+            color: '#100f0c',
+            symbolColor: '#c8c1b0',
             height: 44
           }
         }
@@ -291,6 +292,7 @@ function registerIpc(): void {
 
   registerLlmIpc()
   registerCaptureIpc()
+  registerGithubIpc()
   registerResumeIpc()
 
   ipcMain.on(IPC.livePublish, (_event, snapshot: LiveSnapshot) => {
